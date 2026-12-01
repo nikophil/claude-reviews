@@ -84,6 +84,18 @@ jobs:
           permission-contents: write
           permission-issues: write
           permission-pull-requests: write
+      # 👀 on my comment or my issue as soon as the run starts; a review has no reactions, Claude's comment at the end answers it.
+      - if: github.event_name == 'issue_comment' || github.event_name == 'issues'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          COMMENT: ${{ github.event.comment.id }}
+          NUMBER: ${{ matrix.number }}
+        run: |
+          if [ -n "$COMMENT" ]; then
+            gh api "repos/$GITHUB_REPOSITORY/issues/comments/$COMMENT/reactions" -f content=eyes > /dev/null
+          else
+            gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER/reactions" -f content=eyes > /dev/null
+          fi
       # The prompt of main, whatever the event: a pull_request_review would check out the pull request.
       - uses: actions/checkout@v7
         with:

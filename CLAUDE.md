@@ -35,6 +35,7 @@ Read `BRIEF.md`, `GLOSSARY.md` and `docs/adr/` before changing the code, and nam
 - `.github/workflows/claude-issues.yml`: an issue I open, a comment of mine on it, or a comment or a review of mine on a PR of the bot, runs `claude -p` on my Claude subscription (`CLAUDE_CODE_OAUTH_TOKEN`, from `claude setup-token`) with the prompt `claude-issues.prompt.md`, as the GitHub App of `CLAUDE_BOT_APP_ID` and `CLAUDE_BOT_PRIVATE_KEY`;
   on an issue, it asks its questions, only about the behaviour, or opens the PR of the issue, with screenshots and a bump of `plugin.json`, to merge by squash, the only merge method of main, which GitHub signs: the commits of the bot are not;
   on its PR, it does what I ask there: a change, a rebase, a new PR from this one.
+  It puts 👀 on my comment or my issue as soon as it starts, answers each of my messages with what it did, and its screenshots show the application (web UI, VS Code, PhpStorm), never a mock-up.
   Run workflow runs it on each open issue of mine whose last message is mine; any other account gets a skipped job, a PR from a fork gets nothing, and Claude only receives my messages and its own.
   The App has no Workflows permission: GitHub refuses any commit of it under `.github/workflows/`.
 - `npm run test:vscode`: tests of the VS Code extension, `e2e/vscode.spec.ts`, in openvscode-server 1.109.5 (`~/.cache/claude-reviews/openvscode-server-v1.109.5-linux-x64`, otherwise `OPENVSCODE_SERVER`), on a server started on port 7781;
