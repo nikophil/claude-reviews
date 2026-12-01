@@ -355,22 +355,27 @@ async function serve($: EngineInterface, ep: { port: number; token: string } | n
     throw new Error(`the server did not start within 5 s; see ${data}/server.log${tail}`);
 }
 
-/** Opens a thread in the session Claude writes to, or in the open one; an approved session gives way to a new one, as #5 says. */
-async function openThread($: EngineInterface, at: Place, input: { file: string; side: string; lines?: number[]; body: string }): Promise<{ result: string } | { deny: string }> {
-    for (const retry of [false, true]) {
+/** Calls `write` on the session Claude writes to, or on the open one, opened when there is none; an approved session gives way to a new one, as #5 says. */
+async function inSession($: EngineInterface, at: Place, write: (session: string) => Promise<{ status: number; body: any }>): Promise<{ status: number; body: any }> {
+    const once = async () => {
         if (!at.session) {
             const opened = await api($, 'POST', '/api/sessions', { worktree: at.worktree });
-            if (opened.status !== 200) return { deny: opened.body.error };
+            if (opened.status !== 200) return opened;
             at.session = opened.body.id as string;
         }
-        const res = await api($, 'POST', `/api/sessions/${at.session}/threads`, {
-            author: 'claude', path: input.file, side: input.side, start: input.lines?.[0] ?? 0, end: input.lines?.at(-1) ?? 0, body: input.body,
-        });
-        if (res.status === 200) return { result: `Opened thread ${res.body.threads.at(-1).id}` };
-        if (res.body.error !== 'session approved' || retry) return { deny: res.body.error };
-        at.session = undefined;
-    }
-    return { deny: 'unreachable' };
+        return write(at.session);
+    };
+    const res = await once();
+    if (res.body.error !== 'session approved') return res;
+    at.session = undefined;
+    return once();
+}
+
+async function openThread($: EngineInterface, at: Place, input: { file: string; side: string; lines?: number[]; body: string }): Promise<{ result: string } | { deny: string }> {
+    const res = await inSession($, at, session => api($, 'POST', `/api/sessions/${session}/threads`, {
+        author: 'claude', path: input.file, side: input.side, start: input.lines?.[0] ?? 0, end: input.lines?.at(-1) ?? 0, body: input.body,
+    }));
+    return res.status === 200 ? { result: `Opened thread ${res.body.threads.at(-1).id}` } : { deny: res.body.error };
 }
 
 /** A diff hunk as unified diff text, as the model reads diffs; null for an Anchor out of the diff. */
