@@ -947,6 +947,23 @@ test('a write of a file ignored in another worktree of the repository leaves the
     assert.equal(await last(main.id), 'There');
 });
 
+test('/review-local only asks which worktree to open after a write that moves the review: neither one through a symlink of the session\'s worktree nor one of a file ignored in the other asks', async () => {
+    const { main, feature } = await notes();
+    const claude = await mod(feature.dir, { choice: feature.dir });
+    const review = () => claude.fire('command.run', { command: 'review-local', args: 'browser' });
+
+    await claude.fire('tool.call', { tool: 'Edit', file_path: join(feature.dir, 'shared', 'x.md'), old_string: 'x', new_string: 'y' });
+    await claude.fire('tool.call', { tool: 'Edit', file_path: join(main.dir, 'notes', 'x.md'), old_string: 'x', new_string: 'y' });
+    const quiet = await review();
+    assert.deepEqual(claude.seen.asked, []);
+    assert.match(quiet.text, new RegExp(`/s/${feature.id}#`));
+
+    await claude.fire('tool.call', { tool: 'Write', file_path: join(main.dir, 'b.txt'), content: '' });
+    const asked = await review();
+    assert.deepEqual(claude.seen.options, [[feature.dir, main.dir]]);
+    assert.match(asked.text, new RegExp(`/s/${feature.id}#`));
+});
+
 test('a write in a worktree that lies inside the followed one moves the review there', async () => {
     const main = await session(['Main'], repo({ 'a.txt': 'one\ntwo\nthree\n', '.gitignore': '.worktrees/\n' }));
     const dir = join(main.dir, '.worktrees', 'nested');
