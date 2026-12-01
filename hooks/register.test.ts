@@ -818,6 +818,7 @@ test('/review-local asks which worktree to open when the mod follows another one
 
     await edit();
     const opened = await claude.fire('command.run', { command: 'review-local', args: 'browser' });
+    await claude.poll();
     await claude.tool('reply_to_thread', { id: 1, body: 'Here' });
     const again = await claude.fire('command.run', { command: 'review-local', args: 'browser' });
 
@@ -826,6 +827,8 @@ test('/review-local asks which worktree to open when the mod follows another one
     assert.match(opened.text, new RegExp(`/s/${first.id}#`));
     assert.match(again.text, new RegExp(`/s/${first.id}#`), 'the answer holds');
     assert.equal(await last(first.id), 'Here', 'the mod follows the worktree opened: its tools write there');
+    assert.equal((await api('GET', `/api/sessions/${first.id}`)).claudeSession, true, 'its poll reads the worktree opened, whose review shows the Claude session');
+    assert.notEqual((await api('GET', `/api/sessions/${second.id}`)).claudeSession, true);
     assert.equal(await last(second.id), 'Second');
 
     await edit();
@@ -833,7 +836,7 @@ test('/review-local asks which worktree to open when the mod follows another one
     assert.equal(claude.seen.asked.length, 2, 'a move of the mod asks again');
 });
 
-test('/review-local keeps the worktree the mod follows when I pick it, without asking again, and opens nothing when the question is dismissed', async () => {
+test('/review-local keeps the worktree the mod follows when I pick it, without asking again, and opens nothing when the question is dismissed or the answer names neither worktree', async () => {
     const first = await session(['First']);
     const second = await session(['Second'], worktree(first.dir));
     const edit = (claude: Awaited<ReturnType<typeof mod>>) => claude.fire('tool.call', { tool: 'Edit', file_path: join(second.dir, 'a.txt'), old_string: '2', new_string: 'two' });
@@ -854,6 +857,13 @@ test('/review-local keeps the worktree the mod follows when I pick it, without a
 
     assert.ok(!dismisses.seen.run.some(argv => argv.some(a => a.includes('/s/'))));
     assert.match(nothing.text, /no worktree chosen/);
+
+    const elsewhere = await mod(first.dir, { choice: '/elsewhere' });
+    await edit(elsewhere);
+    const neither = await elsewhere.fire('command.run', { command: 'review-local', args: 'browser' });
+
+    assert.ok(!elsewhere.seen.run.some(argv => argv.some(a => a.includes('/s/'))), 'an answer under Other that names neither worktree opens nothing');
+    assert.match(neither.text, /no worktree chosen/);
 });
 
 test('while a fork answers, a write of the main loop in another worktree of the repository leaves the review where the fork answers', async () => {
