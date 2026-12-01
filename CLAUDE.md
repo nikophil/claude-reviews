@@ -32,9 +32,10 @@ Read `BRIEF.md`, `GLOSSARY.md` and `docs/adr/` before changing the code, and nam
   then creates the tag on the merged commit and its GitHub release, with the zip, the `.vsix` and the `updatePlugins.xml` that points to this zip;
   PhpStorm reads the one of the latest release (`releases/latest/download/updatePlugins.xml`) to offer the update.
   A release that fails leaves no tag: a re-run of the job, or the next push to main, tries again.
-- `.github/workflows/claude-issues.yml`: an issue I open, or a comment of mine on it, runs `claude -p` on my Claude subscription (`CLAUDE_CODE_OAUTH_TOKEN`, from `claude setup-token`) with the prompt `claude-issues.prompt.md`, as the GitHub App of `CLAUDE_BOT_APP_ID` and `CLAUDE_BOT_PRIVATE_KEY`;
-  it asks its questions in the issue, or opens the PR of the issue, with screenshots and a bump of `plugin.json`, to merge by squash, since the ruleset of main requires signed commits.
-  Run workflow runs it on each open issue of mine whose last message is mine; any other account gets a skipped job, and Claude only receives my messages and its own.
+- `.github/workflows/claude-issues.yml`: an issue I open, a comment of mine on it, or a comment or a review of mine on a PR of the bot, runs `claude -p` on my Claude subscription (`CLAUDE_CODE_OAUTH_TOKEN`, from `claude setup-token`) with the prompt `claude-issues.prompt.md`, as the GitHub App of `CLAUDE_BOT_APP_ID` and `CLAUDE_BOT_PRIVATE_KEY`;
+  on an issue, it asks its questions, only about the behaviour, or opens the PR of the issue, with screenshots and a bump of `plugin.json`, to merge by squash, since the ruleset of main requires signed commits;
+  on its PR, it does what I ask there: a change, a rebase, a new PR from this one.
+  Run workflow runs it on each open issue of mine whose last message is mine; any other account gets a skipped job, a PR from a fork gets nothing, and Claude only receives my messages and its own.
   The App has no Workflows permission: GitHub refuses any commit of it under `.github/workflows/`.
 - `npm run test:vscode`: tests of the VS Code extension, `e2e/vscode.spec.ts`, in openvscode-server 1.109.5 (`~/.cache/claude-reviews/openvscode-server-v1.109.5-linux-x64`, otherwise `OPENVSCODE_SERVER`), on a server started on port 7781;
   openvscode-server is downloaded once from the releases of `gitpod-io/openvscode-server`, as the CI does.
