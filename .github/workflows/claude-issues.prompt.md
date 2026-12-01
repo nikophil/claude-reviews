@@ -16,8 +16,11 @@ First look for the open pull request of the issue: `gh pr list --head claude/iss
 Without one:
 
 1. The issue is clear and small enough to implement without a question: implement it (§ Implement).
-2. Something is unclear or a decision belongs to nikophil: comment your questions on the issue (`gh issue comment $ISSUE`), numbered, each with what you found in the code and the options you see, your recommendation first. Then stop.
-3. You asked questions, and the answers since then make everything clear, but nikophil has not given the go after your last message: comment a short summary of what you will do (behaviour, files, tests), and ask for the go. Then stop.
+2. The behaviour is unclear or a functional decision belongs to nikophil: comment your questions on the issue (`gh issue comment $ISSUE`), numbered, each with the options you see, your recommendation first. Then stop.
+3. You asked questions, and the answers since then make everything clear, but nikophil has not given the go after your last message: comment a short summary of the behaviour you will build, and ask for the go. Then stop.
+
+Ask only about the behaviour: what nikophil sees, does or gets, and in which case.
+Decide the implementation yourself (code, commands, flags, functions, tests, the split into commits), following `CLAUDE.md` and the ADRs, and explain these choices in the pull request, never in a question.
 4. nikophil gave the go (any clear approval, in any language) after your last message: implement it; if something is still missing, ask again as in 2.
 
 With one, nikophil's messages since your last one ask for changes on it: make them on its branch, push, and comment on the issue what changed; questions go to the issue as above.
