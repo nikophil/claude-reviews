@@ -234,7 +234,9 @@ The server serves the UI and a JSON API, for the UI and the mod.
   the mod then follows the worktree chosen, so that the poll, the tools and the wake go there, and the answer holds until Claude moves the mod again; a dismissed question, or an answer under Other that names neither worktree, opens nothing.
 - In an SSH session (`SSH_CONNECTION`, `SSH_CLIENT` or `SSH_TTY`), it does not start a browser and only displays the URL:
   no browser runs on this machine, and the argv of the launcher would show the token to any account (`/proc/<pid>/cmdline`, `ps`).
-- For an IDE, it calls `POST /show`, then runs its launcher on the worktree; the PhpStorm plugin activates its tool window, and the VS Code extension its view, when `showRequestedAt` changes and is less than 30 s old.
+- For an IDE, it calls `POST /show`, then runs its launcher on the worktree; the VS Code extension activates its view when `showRequestedAt` changes and is less than 30 s old.
+  The PhpStorm plugin activates its tool window when `showRequestedAt` changes and was made at most 2 min before its project began to open, however long the opening then takes:
+  the launcher may first start PhpStorm, which asks This Window, New Window or Attach, then whether to trust the project.
 - Any call to the server gives up after 2 s: without an answer, or on a 200 without `threads`, the tools answer `{ deny }` "does not answer", `/review-local` says so, and a poll leaves the state as is;
   an error of the server reaches the tools with its message.
 

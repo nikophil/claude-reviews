@@ -3,6 +3,12 @@ package localreviews
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.intellij.driver.client.Driver
+import com.intellij.driver.client.Remote
+import com.intellij.driver.client.utility
+import com.intellij.driver.sdk.Project
+import com.intellij.driver.sdk.ToolWindowManager
+import com.intellij.driver.sdk.getOpenProjects
+import com.intellij.driver.sdk.ui.remote.Component
 import com.intellij.driver.model.OnDispatcher
 import com.intellij.driver.sdk.invokeAction
 import com.intellij.driver.sdk.ui.components.common.IdeaFrameUI
@@ -83,6 +89,8 @@ class ReviewTest {
         private val repo: Path = Path.of(System.getProperty("repo"))
         private val http: HttpClient = HttpClient.newHttpClient()
         private lateinit var worktree: String
+        /** The endpoint file of the server, which the plugin reads at each call. */
+        private lateinit var endpoint: Path
         /** The token of the server, from its endpoint file: every call of the test carries it, as the plugin's do; health needs none. */
         private var token = ""
         private lateinit var server: Process
@@ -111,7 +119,7 @@ class ReviewTest {
             }.start()
             repeat(50) { if (runCatching { get("/api/health") }.isSuccess) return@repeat else Thread.sleep(100) }
             // The server writes its port and token once it listens.
-            val endpoint = data.resolve("claude-reviews/endpoint")
+            endpoint = data.resolve("claude-reviews/endpoint")
             repeat(50) { if (!Files.exists(endpoint)) Thread.sleep(100) }
             token = JsonParser.parseString(Files.readString(endpoint)).asJsonObject["token"].asString
             worktree = node("phpstorm/ui-test/fixture.ts")
@@ -715,6 +723,60 @@ class ReviewTest {
             val row = "#${thread["id"].asInt} · File"
             repeat(50) { if (tree.getAllTexts().any { row in it.text }) Thread.sleep(200) }
             assert(tree.getAllTexts().none { row in it.text }) { "the tree drops the deleted thread" }
+        }
+    }
+
+    @Remote("com.intellij.ide.impl.ProjectUtil")
+    interface ProjectUtil {
+        fun openOrImport(path: String, projectToClose: Project?, forceOpenInNewFrame: Boolean): Project?
+    }
+
+    @Remote("com.intellij.openapi.wm.WindowManager")
+    interface WindowManager {
+        fun getInstance(): WindowManager
+        fun getFrame(project: Project): Component?
+    }
+
+    @Remote("com.intellij.ide.GeneralSettings")
+    interface GeneralSettings {
+        fun getInstance(): GeneralSettings
+        fun getConfirmOpenNewProject(): Int
+        fun setConfirmOpenNewProject(value: Int)
+    }
+
+    @Test
+    @Order(25)
+    fun `a project that opens on a request to show its review shows it, though the opening takes longer than 30 s`() {
+        // Another worktree of the repository, under it as Claude makes them, ignored, with its session, which /review-local asks to show before it runs the launcher.
+        val other = "$worktree/.claude/worktrees/other"
+        Files.writeString(Path.of(worktree, ".git/info/exclude"), "/.claude/\n")
+        git("worktree", "add", "--detach", other)
+        val id = post("/api/sessions", """{ "worktree": "$other" }""")["id"].asString
+        val requested = System.currentTimeMillis()
+        post("/api/sessions/$id/show", "{}")
+        // The plugin reaches no server while the project opens: its first read of the session comes more than 30 s after the request, as after a slow opening.
+        val aside = endpoint.resolveSibling("endpoint.aside")
+        Files.move(endpoint, aside)
+        // In a window of its own, without the question This Window, New Window or Attach, which a test cannot answer while it waits for the opening.
+        val settings = driver.utility(GeneralSettings::class).getInstance()
+        val ask = settings.getConfirmOpenNewProject()
+        settings.setConfirmOpenNewProject(0)
+        val project = try {
+            driver.utility(ProjectUtil::class).openOrImport(other, null, true)
+            Thread.sleep(maxOf(0, requested + 35_000 - System.currentTimeMillis()))
+            driver.getOpenProjects().single { it.getBasePath() == other }
+        } finally {
+            Files.move(aside, endpoint)
+            settings.setConfirmOpenNewProject(ask)
+        }
+        try {
+            fun shown() = driver.utility(ToolWindowManager::class).getInstance(project).getToolWindow("Claude Reviews")?.isVisible() == true
+            repeat(50) { if (!shown()) Thread.sleep(200) }
+            assert(shown()) { "the Claude Reviews tool window of the project shows its review" }
+        } finally {
+            driver.invokeAction("CloseProject", component = driver.utility(WindowManager::class).getInstance().getFrame(project))
+            // The steps after this one find a single frame.
+            repeat(50) { if (driver.getOpenProjects().size > 1) Thread.sleep(200) }
         }
     }
 
