@@ -709,6 +709,13 @@ class ReviewTest {
         assertEquals(listOf("a.php", "new", 0, 0), listOf(anchor["path"].asString, anchor["side"].asString, anchor["start"].asInt, anchor["end"].asInt))
         // The Approve refuses a Pending message.
         post("/api/sessions/${session()["id"].asString}/threads/${thread["id"].asInt}/messages/0/delete", "{}")
+        // Its row leaves the tree at the next poll, which moves up the rows of c.php under the clicks of the next step.
+        frame {
+            val tree = tree("//div[@class='Tree']")
+            val row = "#${thread["id"].asInt} · File"
+            repeat(50) { if (tree.getAllTexts().any { row in it.text }) Thread.sleep(200) }
+            assert(tree.getAllTexts().none { row in it.text }) { "the tree drops the deleted thread" }
+        }
     }
 
     @Test
