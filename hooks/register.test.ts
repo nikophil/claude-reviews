@@ -786,7 +786,7 @@ const last = async (id: string) => (await api('GET', `/api/sessions/${id}`)).thr
 test('once Claude writes a file of another worktree of the repository, the poll, the tools and /review-local follow it, from a fresh state, until it writes elsewhere', async () => {
     const first = await session(['First']);
     const second = await session(['Second'], worktree(first.dir));
-    const claude = await mod(first.dir);
+    const claude = await mod(first.dir, { choice: second.dir });
     await claude.tool('list_open_threads');
 
     await claude.fire('tool.call', { tool: 'Edit', file_path: join(second.dir, 'a.txt'), old_string: '2', new_string: 'two' });
@@ -804,6 +804,56 @@ test('once Claude writes a file of another worktree of the repository, the poll,
     await claude.fire('tool.call', { tool: 'Write', file_path: join(first.dir, 'b.txt'), content: '' });
     await claude.tool('reply_to_thread', { id: 1, body: 'Back' });
     assert.equal(await last(first.id), 'Back');
+});
+
+test('/review-local asks which worktree to open when the mod follows another one than the session\'s, the session\'s first, follows the answer, and asks again once Claude moves the mod', async () => {
+    const first = await session(['First']);
+    const second = await session(['Second'], worktree(first.dir));
+    const claude = await mod(first.dir, { choice: first.dir });
+    const edit = () => claude.fire('tool.call', { tool: 'Edit', file_path: join(second.dir, 'a.txt'), old_string: '2', new_string: 'two' });
+
+    const alone = await claude.fire('command.run', { command: 'review-local', args: 'browser' });
+    assert.deepEqual(claude.seen.asked, [], 'no question while the mod follows the session\'s worktree');
+    assert.match(alone.text, new RegExp(`/s/${first.id}#`));
+
+    await edit();
+    const opened = await claude.fire('command.run', { command: 'review-local', args: 'browser' });
+    await claude.tool('reply_to_thread', { id: 1, body: 'Here' });
+    const again = await claude.fire('command.run', { command: 'review-local', args: 'browser' });
+
+    assert.deepEqual(claude.seen.asked, ['Which worktree to review?']);
+    assert.deepEqual(claude.seen.options, [[first.dir, second.dir]]);
+    assert.match(opened.text, new RegExp(`/s/${first.id}#`));
+    assert.match(again.text, new RegExp(`/s/${first.id}#`), 'the answer holds');
+    assert.equal(await last(first.id), 'Here', 'the mod follows the worktree opened: its tools write there');
+    assert.equal(await last(second.id), 'Second');
+
+    await edit();
+    await claude.fire('command.run', { command: 'review-local', args: 'browser' });
+    assert.equal(claude.seen.asked.length, 2, 'a move of the mod asks again');
+});
+
+test('/review-local keeps the worktree the mod follows when I pick it, without asking again, and opens nothing when the question is dismissed', async () => {
+    const first = await session(['First']);
+    const second = await session(['Second'], worktree(first.dir));
+    const edit = (claude: Awaited<ReturnType<typeof mod>>) => claude.fire('tool.call', { tool: 'Edit', file_path: join(second.dir, 'a.txt'), old_string: '2', new_string: 'two' });
+    const picks = await mod(first.dir, { choice: second.dir });
+    await edit(picks);
+
+    const opened = await picks.fire('command.run', { command: 'review-local', args: 'browser' });
+    const again = await picks.fire('command.run', { command: 'review-local', args: 'browser' });
+
+    assert.match(opened.text, new RegExp(`/s/${second.id}#`));
+    assert.match(again.text, new RegExp(`/s/${second.id}#`));
+    assert.equal(picks.seen.asked.length, 1);
+
+    // Registered once the first is done: the module keeps one state.
+    const dismisses = await mod(first.dir);
+    await edit(dismisses);
+    const nothing = await dismisses.fire('command.run', { command: 'review-local', args: 'browser' });
+
+    assert.ok(!dismisses.seen.run.some(argv => argv.some(a => a.includes('/s/'))));
+    assert.match(nothing.text, /no worktree chosen/);
 });
 
 test('while a fork answers, a write of the main loop in another worktree of the repository leaves the review where the fork answers', async () => {
