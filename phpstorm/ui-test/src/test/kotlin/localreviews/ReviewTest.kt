@@ -896,7 +896,6 @@ class ReviewTest {
     @Order(29)
     fun `the banner says the code changed since the guide, and Group By › Directory gives the old tree back, until a guide written again switches to Guide`() {
         val banner = "//div[@class='JBLabel' and @text='The code changed since this guide was written']"
-        // A new file, rather than z.php, open in a diff since step 26.
         Files.writeString(Path.of(worktree, "w.php"), "<?php\n")
         frame {
             repeat(50) { if (!showing(banner)) Thread.sleep(200) }
