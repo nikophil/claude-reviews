@@ -230,6 +230,8 @@ The server serves the UI and a JSON API, for the UI and the mod.
 - `/review-local phpstorm`, `/review-local vscode` or `/review-local browser` opens the session in PhpStorm, VS Code or the browser;
   without an argument, it asks where through `$.ui.ask` among the IDEs whose launcher it finds (`phpstorm` from the `PATH`, otherwise the JetBrains Toolbox script; `code` from the `PATH`) and the browser, the browser without a question if it finds none;
   an IDE without a launcher opens the browser and says so. The launchers and the browser start from the root of the plugin, detached by `nohup`.
+- When the worktree the mod follows, moved only by the writes and the `cd` above, is not the one of `$.session.root()`, `/review-local` first asks through `$.ui.ask` which one to open, the latter first, before where:
+  the mod then follows the worktree chosen, so that the poll, the tools and the wake go there, and the answer holds until Claude moves the mod again; a dismissed question, or an answer under Other that names neither worktree, opens nothing.
 - In an SSH session (`SSH_CONNECTION`, `SSH_CLIENT` or `SSH_TTY`), it does not start a browser and only displays the URL:
   no browser runs on this machine, and the argv of the launcher would show the token to any account (`/proc/<pid>/cmdline`, `ps`).
 - For an IDE, it calls `POST /show`, then runs its launcher on the worktree; the PhpStorm plugin activates its tool window, and the VS Code extension its view, when `showRequestedAt` changes and is less than 30 s old.

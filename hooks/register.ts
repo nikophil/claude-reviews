@@ -61,6 +61,8 @@ type Place = { worktree: string | undefined; session: string | undefined };
 let main: Place = { worktree: undefined, session: undefined };
 /** The place of each fork, by agentId: its tools answer there, wherever the main loop goes meanwhile; kept after its end, as a fork resumed by SendMessage answers there still. */
 let pins = new Map<string, Place>();
+/** Whether /review-local asked which worktree to open since the mod last moved: the answer holds until Claude moves it again. */
+let picked = false;
 /** The repository of the worktree (its common dir): Claude writing in another repository leaves the review where it is. */
 let common: string | undefined;
 /** The shell's directory at the last call of the main loop: a Bash call that changes it is a cd the shell kept. */
@@ -175,7 +177,7 @@ const here = (e: { agentId?: string }) => pins.get(e.agentId ?? '') ?? main;
 /** Moves to the worktree `next`: another worktree starts afresh, as a Claude session starting there. */
 function enter(next: { top: string; common: string } | undefined): void {
     if (next?.top === main.worktree) return;
-    [main, common, greeted] = [{ worktree: next?.top, session: undefined }, next?.common, false];
+    [main, common, greeted, picked] = [{ worktree: next?.top, session: undefined }, next?.common, false, false];
     // The turn running goes on in the other worktree: a Send there still goes to a fork, after the one running, one at a time.
     watch = { ...start, busy: watch.busy, forking: watch.forking };
 }
@@ -379,7 +381,7 @@ function excerpt(hunk: { header: string; lines: { type: 'context' | 'add' | 'del
 // ponytail: the matchers spell the plugin's name, local-reviews; renaming the plugin means renaming them.
 export const register: Register = on => {
     // Each register starts afresh, as a reloaded module does: the node tests register it several times.
-    [base, token, root, main, pins, common, shell, watch, greeted, shown, uid, blocked] = ['', '', undefined, { worktree: undefined, session: undefined }, new Map(), undefined, '', start, false, undefined, undefined, new Set()];
+    [base, token, root, main, pins, common, shell, watch, greeted, shown, uid, blocked, picked] = ['', '', undefined, { worktree: undefined, session: undefined }, new Map(), undefined, '', start, false, undefined, undefined, new Set(), false];
     [starting, failedAt, reported] = [undefined, -Infinity, undefined];
     registered++;
 
@@ -540,6 +542,17 @@ export const register: Register = on => {
 
     on('command.run', { command: 'review-local' }, async ($, e) => {
         await follow($);
+        // Claude may have moved the mod to another worktree of the repository than the session's, without being asked to.
+        const own = main.worktree && (await top($, root!))?.top;
+        if (own && own !== main.worktree && !picked) {
+            const options = [own, main.worktree!];
+            const chosen = (await $.ui.ask('Which worktree to review?', { options, header: 'Review' }).catch(() => '')).trim();
+            const next = options.find(option => option === chosen);
+            if (!next) return { text: 'claude-reviews: no worktree chosen' };
+            // The poll, the tools and the wake follow the worktree opened, or its review would say no Claude session runs there.
+            enter(await top($, next));
+            picked = true;
+        }
         const at = main;
         const opened = await api($, 'POST', '/api/sessions', { worktree: at.worktree });
         if (opened.status !== 200) return { text: `claude-reviews: ${opened.body.error}` };
