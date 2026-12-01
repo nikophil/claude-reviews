@@ -412,6 +412,8 @@ class ReviewTest {
     fun `Space on a file of the tree unmarks it Viewed and stays there, then marks it and selects the next file not viewed`() {
         frame {
             tree("//div[@class='Tree']").clickPath("a.php", fullMatch = false)
+            // The click selects the row on the EDT: a Space before it lands on next.php, still selected, or elsewhere.
+            repeat(50) { if (selected() != "a.php") Thread.sleep(200) }
             keyboard { space() }
             awaitSession("a.php is no longer viewed") { it.getAsJsonObject("viewed")?.has("a.php") == false }
             assertEquals("a.php", selected())
