@@ -35,6 +35,7 @@ import com.intellij.ui.JBColor;
 import com.intellij.ui.RoundedLineBorder;
 import com.intellij.ui.components.JBCheckBox;
 import com.intellij.ui.components.JBHtmlPane;
+import com.intellij.ui.components.JBHtmlPaneConfiguration;
 import com.intellij.ui.components.JBLabel;
 import com.intellij.ui.components.panels.HorizontalLayout;
 import com.intellij.ui.components.panels.VerticalLayout;
@@ -44,9 +45,11 @@ import com.intellij.util.ThrowableConsumer;
 import com.intellij.util.ThrowableConvertor;
 import com.intellij.util.text.DateFormatUtil;
 import com.intellij.util.io.HttpRequests;
+import com.intellij.util.ui.ExtendableHTMLViewFactory;
 import com.intellij.util.ui.ImageUtil;
 import com.intellij.util.ui.JBUI;
 import com.intellij.util.ui.WrapLayout;
+import com.intellij.util.ui.html.BlockViewEx;
 
 import kotlin.text.CharsKt;
 import kotlin.text.StringsKt;
@@ -60,8 +63,11 @@ import javax.swing.JMenuItem;
 import javax.swing.JPanel;
 import javax.swing.JPopupMenu;
 import javax.swing.JSeparator;
+import javax.swing.SizeRequirements;
 import javax.swing.SwingUtilities;
 import javax.swing.text.DefaultCaret;
+import javax.swing.text.View;
+import javax.swing.text.html.BlockView;
 import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.Component;
@@ -691,7 +697,16 @@ final class ThreadView extends JPanel implements Disposable {
      */
     private JBHtmlPane body(Project project, String markdown) {
         String html = ReadAction.computeBlocking(() -> DocMarkdownToHtmlConverter.convert(project, escapeHtml(markdown)));
-        JBHtmlPane body = new JBHtmlPane();
+        JBHtmlPane body = new JBHtmlPane() {
+            private static final long serialVersionUID = 1L;
+
+            @Override
+            protected void initializePaneConfiguration(JBHtmlPaneConfiguration.Builder builder) {
+                super.initializePaneConfiguration(builder);
+                builder.extensions(WRAPPED_CODE);
+                builder.customStyleSheet("pre { white-space: pre-wrap }");
+            }
+        };
         Disposer.register(this, body);
         // As in the web page: an image shows nothing, rather than loading its URL.
         // ponytail: when its parser fails, the converter shows the markdown itself as HTML, code included; withoutLoads still keeps Swing from loading anything.
@@ -719,6 +734,28 @@ final class ThreadView extends JPanel implements Disposable {
         body.setComponentPopupMenu(menu);
         return body;
     }
+
+    /**
+     * A code block as wide as the message, its lines wrapped by `pre-wrap` at their spaces, else anywhere:
+     * Swing lays a block out at least as wide as its longest word, and a long code line would widen the whole message past the card, cut on its right.
+     */
+    private static final ExtendableHTMLViewFactory.Extension WRAPPED_CODE = (element, view) -> {
+        if (view.getClass() != BlockView.class || !element.getName().equals("pre")) return null;
+        return new BlockViewEx(element, View.Y_AXIS) {
+            @Override
+            protected SizeRequirements calculateMinorAxisRequirements(int axis, SizeRequirements requirements) {
+                SizeRequirements calculated = super.calculateMinorAxisRequirements(axis, requirements);
+                calculated.minimum = 0;
+                return calculated;
+            }
+
+            @Override
+            protected void layoutMinorAxis(int targetSpan, int axis, int[] offsets, int[] spans) {
+                super.layoutMinorAxis(targetSpan, axis, offsets, spans);
+                for (int i = 0; i < spans.length; i++) spans[i] = Math.min(spans[i], targetSpan);
+            }
+        };
+    };
 
     /**
      * Raw HTML shows as text, as in the web page: `<` is escaped but in the code DocMarkdownToHtmlConverter shows as code too, erring on the side of escaping.

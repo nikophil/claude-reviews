@@ -781,6 +781,35 @@ class ReviewTest {
     }
 
     @Test
+    @Order(26)
+    fun `a message with a code line wider than the thread wraps its text and its code within the thread`() {
+        Files.writeString(Path.of(worktree, "wide.php"), "<?php\n\necho 'wide';\n")
+        val code = "return Configuration::instance()->" + (1..12).joinToString("->") { "strategy$it()" } + ";"
+        val body = "Prose wraps at the width of the thread rather than at the width of the longest code line, which wraps too: the text stays readable to its end.\n\n```php\n$code\n```"
+        post("/api/sessions/${session()["id"].asString}/threads", JsonObject().apply {
+            addProperty("author", "claude"); addProperty("path", "wide.php"); addProperty("side", "new"); addProperty("start", 3); addProperty("end", 3); addProperty("body", body)
+        }.toString())
+        val pane = "//div[@class='ThreadView']//div[@class='JBHtmlPane' and contains(@visible_text, 'stays readable')]"
+        frame {
+            val tree = tree("//div[@class='Tree']")
+            tree.waitOneText("wide.php")
+            tree.clickPath("wide.php", "Line +3", fullMatch = false)
+            x(pane).shouldBe(present)
+        }
+        val (minimum, width, rows) = driver.withContext(OnDispatcher.EDT) {
+            val html = driver.cast(driver.ui.x(pane).component, HtmlPane::class)
+            val root = html.getUI().getRootView(html)
+            fun views(view: View): List<View> = listOf(view) + (0 until view.getViewCount()).flatMap { views(view.getView(it)) }
+            // The rows of the code line, the longest line of its block.
+            val code = views(root).single { it.getElement().getName() == "pre" }
+            Triple(root.getMinimumSpan(0), html.getWidth().toFloat(), (0 until code.getViewCount()).maxOf { code.getView(it).getViewCount() })
+        }
+        // Narrower than its minimum, the pane lays its text out at that minimum, and cuts its right side.
+        assert(minimum <= width) { "the message is laid out $minimum wide, in a pane $width wide" }
+        assert(rows > 1) { "the code line on a single row" }
+    }
+
+    @Test
     // Last whatever steps come before it: the Approve closes the session they all use.
     @Order(Int.MAX_VALUE)
     fun `an Approve while the tree has the focus empties the tool window without an exception, closes the window of a thread, and leaves the diff read-only`() {
@@ -815,4 +844,28 @@ class ReviewTest {
         }
         assert("at localreviews." !in logged) { "an exception of the plugin after the Approve:\n$logged" }
     }
+}
+
+@Remote("javax.swing.JEditorPane")
+interface HtmlPane {
+    fun getWidth(): Int
+    fun getUI(): TextUI
+}
+
+@Remote("javax.swing.plaf.TextUI")
+interface TextUI {
+    fun getRootView(pane: HtmlPane): View
+}
+
+@Remote("javax.swing.text.View")
+interface View {
+    fun getMinimumSpan(axis: Int): Float
+    fun getViewCount(): Int
+    fun getView(index: Int): View
+    fun getElement(): Element
+}
+
+@Remote("javax.swing.text.Element")
+interface Element {
+    fun getName(): String
 }
