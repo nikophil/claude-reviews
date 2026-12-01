@@ -691,7 +691,7 @@ function checkGuide({ intent, diagram, chapters }: Record<string, unknown>): ass
     if (!text(intent) || !text(diagram)) throw httpError(400, 'A guide needs an intent and a diagram, non-empty strings');
     if (diagram.trimStart().startsWith('```')) throw httpError(400, 'diagram is the Mermaid source, without a ``` fence');
     if (!Array.isArray(chapters) || !chapters.length || !chapters.every(chapter => text(chapter?.title) && text(chapter.body)
-        && Array.isArray(chapter.files) && chapter.files.length && chapter.files.every((file: any) => ['undefined', 'string'].includes(typeof file?.summary)))) {
+        && Array.isArray(chapter.files) && chapter.files.length && chapter.files.every((file: any) => typeof file === 'object' && file !== null && ['undefined', 'string'].includes(typeof file.summary)))) {
         throw httpError(400, 'A guide needs chapters, each with a title, a body and files, each file a path and an optional summary');
     }
     if ([intent, ...chapters.map(chapter => chapter.body)].some(markdown => markdown.includes('```mermaid'))) {
