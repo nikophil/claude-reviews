@@ -2,7 +2,7 @@ import { test as base, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-export { expect, type APIRequestContext, type Page } from '@playwright/test';
+export { expect, type APIRequestContext, type Locator, type Page } from '@playwright/test';
 
 // The data directory of the server of the run: playwright.config.ts's, or playwright.vscode.config.ts's.
 const endpoint = join((process.env.CLAUDE_REVIEWS_E2E_DATA ?? process.env.CLAUDE_REVIEWS_VSCODE_DATA)!, 'claude-reviews', 'endpoint');
