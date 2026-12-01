@@ -8,70 +8,62 @@ on:
   # A review, or a single comment or a reply on a line of the diff, which GitHub also submits as a review.
   pull_request_review:
     types: [submitted]
+  # The CI of a pull request: green, the bot reviews it; red on one of its own, it fixes it.
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
   workflow_dispatch:
 
 jobs:
   pick:
-    # Only me: any other actor gets a skipped job, no runner and no Claude quota.
-    if: github.actor == 'nikophil'
+    # Only me, or the end of a CI run, which claude-pick.sh only keeps for a pull request of mine or of the bot:
+    # any other actor gets a skipped job, no runner and no Claude quota.
+    if: github.actor == 'nikophil' || github.event_name == 'workflow_run'
     runs-on: ubuntu-latest
     permissions:
+      actions: read
+      contents: read
       issues: read
       pull-requests: read
     outputs:
-      numbers: ${{ steps.pick.outputs.numbers }}
+      items: ${{ steps.pick.outputs.items }}
     steps:
-      # Only for the name of the bot.
+      # For the name of the bot, and its answer to a review asked before the CI is green.
       - uses: actions/create-github-app-token@v3
         id: app
         with:
           app-id: ${{ vars.CLAUDE_BOT_APP_ID }}
           private-key: ${{ secrets.CLAUDE_BOT_PRIVATE_KEY }}
           repositories: ${{ github.event.repository.name }}
-          permission-metadata: read
-      # An issue of mine, or a pull request of the bot from a branch of this repository, never of a fork;
-      # by hand, each open issue of mine whose last message, mine or the bot's, is mine.
+          permission-pull-requests: write
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: .github/workflows
       - id: pick
         env:
           GH_TOKEN: ${{ github.token }}
+          APP_TOKEN: ${{ steps.app.outputs.token }}
           BOT: ${{ steps.app.outputs.app-slug }}[bot]
-          NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
-          AUTHOR: ${{ github.event.issue.user.login }}
-          IS_PR: ${{ github.event_name == 'pull_request_review' || github.event.issue.pull_request != null }}
-        run: |
-          numbers='[]'
-          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
-            for n in $(gh issue list --repo "$GITHUB_REPOSITORY" --state open --author nikophil --limit 100 --json number --jq '.[].number'); do
-              last=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$n/comments" --jq ".[] | select(.user.login == \"nikophil\" or .user.login == \"$BOT\") | .user.login" | tail -n 1)
-              if [ "${last:-nikophil}" = nikophil ]; then
-                numbers=$(jq -c ". + [$n]" <<< "$numbers")
-              fi
-            done
-          elif [ "$IS_PR" = true ]; then
-            pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER" --jq '"\(.user.login) \(.head.repo.full_name)"')
-            if [ "$pr" = "$BOT $GITHUB_REPOSITORY" ]; then
-              numbers="[$NUMBER]"
-            fi
-          elif [ "$AUTHOR" = nikophil ]; then
-            numbers="[$NUMBER]"
-          fi
-          echo "numbers=$numbers" >> "$GITHUB_OUTPUT"
+        run: bash .github/workflows/claude-pick.sh
 
   answer:
     needs: pick
-    if: needs.pick.outputs.numbers != '[]'
+    if: needs.pick.outputs.items != '[]'
     strategy:
       # One Claude at a time on the subscription.
       max-parallel: 1
       fail-fast: false
       matrix:
-        number: ${{ fromJSON(needs.pick.outputs.numbers) }}
+        item: ${{ fromJSON(needs.pick.outputs.items) }}
     concurrency:
-      group: claude-issue-${{ matrix.number }}
+      group: claude-issue-${{ matrix.item.number }}
       cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
+      # The logs of a red CI, and the rerun of a flaky job.
+      actions: write
       contents: read
     steps:
       # Its token has no workflows permission: GitHub refuses any commit of it under .github/workflows/, where the secrets would leak.
@@ -84,6 +76,18 @@ jobs:
           permission-contents: write
           permission-issues: write
           permission-pull-requests: write
+      # 👀 on my comment or my issue as soon as the run starts; a review has no reactions, Claude's comment at the end answers it.
+      - if: github.event_name == 'issue_comment' || github.event_name == 'issues'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          COMMENT: ${{ github.event.comment.id }}
+          NUMBER: ${{ matrix.item.number }}
+        run: |
+          if [ -n "$COMMENT" ]; then
+            gh api "repos/$GITHUB_REPOSITORY/issues/comments/$COMMENT/reactions" -f content=eyes > /dev/null
+          else
+            gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER/reactions" -f content=eyes > /dev/null
+          fi
       # The prompt of main, whatever the event: a pull_request_review would check out the pull request.
       - uses: actions/checkout@v7
         with:
@@ -102,39 +106,19 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           BOT: ${{ steps.app.outputs.app-slug }}[bot]
-          NUMBER: ${{ matrix.number }}
+          NUMBER: ${{ matrix.item.number }}
+          MODE: ${{ matrix.item.mode }}
         run: |
-          repo="repos/$GITHUB_REPOSITORY"
-          mine='def mine: .user.login == "nikophil" or .user.login == $bot;'
-          messages() {
-            gh api --paginate "$repo/issues/$1/comments" \
-              | jq -s --arg bot "$BOT" "$mine"'[.[][] | select(mine) | {author: .user.login, date: .created_at, body}]'
-          }
-          issue() {
-            jq -n --argjson issue "$(gh api "$repo/issues/$1" --jq '{number, title, body, author: .user.login}')" \
-              --argjson messages "$(messages "$1")" '$issue + {messages: $messages}'
-          }
-          if [ "$(gh api "$repo/issues/$NUMBER" --jq 'has("pull_request")')" = true ]; then
-            pr=$(gh api "$repo/pulls/$NUMBER" --jq '{number, title, body, author: .user.login, branch: .head.ref, base: .base.ref}')
-            reviews=$(gh api --paginate "$repo/pulls/$NUMBER/reviews" \
-              | jq -s --arg bot "$BOT" "$mine"'[.[][] | select(mine and .body != "") | {author: .user.login, date: .submitted_at, state, body}]')
-            comments=$(gh api --paginate "$repo/pulls/$NUMBER/comments" \
-              | jq -s --arg bot "$BOT" "$mine"'[.[][] | select(mine) | {id, in_reply_to_id, author: .user.login, date: .created_at, path, line, side, diff_hunk, body}]')
-            branch=$(jq -r .branch <<< "$pr")
-            linked=null
-            if [[ "$branch" =~ ^claude/issue-([0-9]+)$ ]]; then
-              linked=$(issue "${BASH_REMATCH[1]}")
-            fi
-            jq -n --argjson pr "$pr" --argjson messages "$(messages "$NUMBER")" --argjson reviews "$reviews" \
-              --argjson comments "$comments" --argjson issue "$linked" \
-              '{kind: "pull_request", pull_request: ($pr + {messages: $messages, reviews: $reviews, review_comments: $comments}), issue: $issue}' \
-              > "$RUNNER_TEMP/context.json"
-          else
-            jq -n --argjson issue "$(issue "$NUMBER")" '{kind: "issue", issue: $issue}' > "$RUNNER_TEMP/context.json"
-          fi
+          bash .github/workflows/claude-context.sh
           id=$(gh api "users/$BOT" --jq .id)
           git config --global user.name "$BOT"
           git config --global user.email "$id+$BOT@users.noreply.github.com"
+      - name: The logs of the failed jobs of the CI
+        if: matrix.item.run != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ matrix.item.run }}
+        run: gh run view "$RUN" --repo "$GITHUB_REPOSITORY" --log-failed | tail -c 300000 > "$RUNNER_TEMP/ci.log"
       - name: Run Claude Code
         env:
           # The subscription, never pay-per-use: an ANTHROPIC_API_KEY would take precedence.
@@ -142,11 +126,25 @@ jobs:
           ANTHROPIC_API_KEY: ''
           GH_TOKEN: ${{ steps.app.outputs.token }}
           BOT: ${{ steps.app.outputs.app-slug }}[bot]
-          NUMBER: ${{ matrix.number }}
+          NUMBER: ${{ matrix.item.number }}
+          MODE: ${{ matrix.item.mode }}
           CONTEXT: ${{ runner.temp }}/context.json
+          CI_LOG: ${{ runner.temp }}/ci.log
+          RERUN: ${{ runner.temp }}/rerun
           MODEL: ${{ vars.CLAUDE_MODEL || 'opus' }}
         run: |
           claude --model "$MODEL" \
             --dangerously-skip-permissions \
             --disallowedTools WebFetch WebSearch \
-            -p "$(envsubst '$NUMBER $BOT $CONTEXT $GITHUB_REPOSITORY' < .github/workflows/claude-issues.prompt.md)"
+            -p "$(envsubst '$NUMBER $MODE $BOT $CONTEXT $CI_LOG $RERUN $GITHUB_REPOSITORY' < .github/workflows/claude-issues.prompt.md)"
+      # Claude only says a failure is flaky: the rerun goes with the token of the job, which Claude never holds.
+      - name: Rerun the flaky jobs
+        if: matrix.item.run != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ matrix.item.run }}
+          RERUN: ${{ runner.temp }}/rerun
+        run: |
+          if [ -f "$RERUN" ]; then
+            gh run rerun "$RUN" --repo "$GITHUB_REPOSITORY" --failed
+          fi
