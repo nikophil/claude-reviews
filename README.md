@@ -53,6 +53,7 @@ it writes its port and its token to `~/.local/share/claude-reviews/endpoint`, wh
 ## Usage
 
 1. In a Claude session, run `/review-local`: the review session of the worktree opens in the browser, or in PhpStorm or VS Code, as you choose, when they are installed.
+   "PhpStorm, with a guide", or `/review-local guide`, also has Claude write a reading order of the diff, in chapters, that PhpStorm shows.
 2. Click a line number, write, then Add message; the message stays Pending until the Send, which delivers them all.
    The Send of the box instead adds the message and sends its thread at once.
 3. Send: Claude wakes up, replies in each thread waiting for it, and changes the code when a thread asks for it.
