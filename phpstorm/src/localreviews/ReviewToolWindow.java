@@ -102,13 +102,16 @@ public final class ReviewToolWindow implements ToolWindowFactory, DumbAware {
     // At the opening of the project, before any click on its button: the threads go in the editors, and the button tells what awaits.
     @Override
     public void init(ToolWindow toolWindow) {
+        // Before the first poll: the age of a request is told at the opening of the project, however long the opening then takes.
+        Instant opened = Instant.now();
         String[] shown = {null};
         ReviewService.get(toolWindow.getProject()).listen(state -> {
-            // /review-local asked to show the review: once per request, and only a recent one, which a project the launcher opens still finds.
+            // /review-local asked to show the review: once per request.
             JsonElement requested = state.session() == null ? null : state.session().get("showRequestedAt");
             if (requested instanceof JsonPrimitive at && !at.getAsString().equals(shown[0])) {
                 shown[0] = at.getAsString();
-                if (Instant.parse(shown[0]).isAfter(Instant.now().minusSeconds(30))) show(toolWindow, state.root());
+                // 2 min: the launcher may first start PhpStorm, which then asks This Window, New Window or Attach, and whether to trust the project; a project opened by hand later leaves an older request.
+                if (Instant.parse(shown[0]).isAfter(opened.minusSeconds(120))) show(toolWindow, state.root());
             }
         }, toolWindow.getDisposable());
     }
