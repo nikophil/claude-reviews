@@ -1,5 +1,5 @@
 import type { EngineInterface, Register } from 'claude-code';
-import { delivered, due, forked, forkEnded, forking, forkPrompt, forks, greet, idle, inside, listeners, look, notified, prompt, resumed, sending, start, status, submitted, touched, turnEnded, turnStarted, type Seen, type Watch } from './watch.ts';
+import { delivered, due, forked, forkEnded, forking, forkPrompt, forks, greet, guidePrompt, idle, inside, listeners, look, notified, prompt, resumed, sending, start, status, submitted, touched, turnEnded, turnStarted, type Seen, type Watch } from './watch.ts';
 
 type Thread = { id: number; status: string | null; readonly?: boolean; anchor: any; at?: { start: number; end: number } | null; messages: { author: string; body: string; date: string | null; review?: number }[] };
 type Session = { id: string; sends: number; reanchoredOn?: { base: string; tree: string }; reviews?: { review: number; body: string; readonly: boolean }[]; threads: Thread[] };
@@ -45,6 +45,45 @@ const TOOLS = [
             required: ['file', 'side', 'body'],
         },
     },
+    {
+        name: 'write_guide',
+        description: 'Writes the guide of the claude-reviews session of this worktree, which the user reads in PhpStorm: a reading order of its diff, not a hunt for bugs. '
+            + 'Write it only when the user or a prompt of claude-reviews asks for it; it replaces the previous guide. '
+            + 'The diff is the one of the session: git diff <base>, with base from list_open_threads, and the untracked files. '
+            + 'Place every file of the diff once, whole, in the chapter of its main intent, and order the chapters by importance, the heart of the change first, the glue last. '
+            + 'intent: two sentences. Each chapter: a title, a body of 2 to 6 sentences (what, why, where to slow down, what is not verified), and its files, each with an optional sentence. '
+            + 'diagram: one Mermaid diagram of the change, its source without ``` fence; never ASCII, and no other diagram in intent or in a chapter. '
+            + 'The answer names the files of the diff left out.',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                intent: { type: 'string', description: 'Markdown, two sentences' },
+                diagram: { type: 'string', description: 'The source of one Mermaid diagram, without ``` fence' },
+                chapters: {
+                    type: 'array',
+                    minItems: 1,
+                    items: {
+                        type: 'object',
+                        properties: {
+                            title: { type: 'string' },
+                            body: { type: 'string', description: 'Markdown, 2 to 6 sentences' },
+                            files: {
+                                type: 'array',
+                                minItems: 1,
+                                items: {
+                                    type: 'object',
+                                    properties: { path: { type: 'string', description: 'The path from the top of the worktree' }, summary: { type: 'string', description: 'One sentence, optional' } },
+                                    required: ['path'],
+                                },
+                            },
+                        },
+                        required: ['title', 'body', 'files'],
+                    },
+                },
+            },
+            required: ['intent', 'diagram', 'chapters'],
+        },
+    },
 ];
 
 let base = '';
@@ -70,6 +109,8 @@ let shell = '';
 let watch = start;
 /** Whether the first prompt of the Claude session entered, with the threads waiting for Claude. */
 let greeted = false;
+/** The last guide prompt the mod submitted: a prompt of the mod, but no wake, which leaves the threads waiting to the first prompt. */
+let guiding = '';
 /** The status line on screen, undefined for none. */
 let shown: string | undefined;
 /** This account's uid, from `id -u`; '' when unknown, undefined before the first look. */
@@ -386,7 +427,7 @@ function excerpt(hunk: { header: string; lines: { type: 'context' | 'add' | 'del
 // ponytail: the matchers spell the plugin's name, local-reviews; renaming the plugin means renaming them.
 export const register: Register = on => {
     // Each register starts afresh, as a reloaded module does: the node tests register it several times.
-    [base, token, root, main, pins, common, shell, watch, greeted, shown, uid, blocked, picked] = ['', '', undefined, { worktree: undefined, session: undefined }, new Map(), undefined, '', start, false, undefined, undefined, new Set(), false];
+    [base, token, root, main, pins, common, shell, watch, greeted, guiding, shown, uid, blocked, picked] = ['', '', undefined, { worktree: undefined, session: undefined }, new Map(), undefined, '', start, false, '', undefined, undefined, new Set(), false];
     [starting, failedAt, reported] = [undefined, -Infinity, undefined];
     registered++;
 
@@ -443,8 +484,9 @@ export const register: Register = on => {
     on('prompt.submit', async ($, e, next) => {
         await follow($);
         if (!main.worktree) return next(e);
-        const ours = e.origin.kind === 'plugin' && e.origin.name === $.plugin.name;
-        if (ours) greeted = true;
+        // The guide prompt carries no thread: as a typed prompt, the first prompt it may be still adds those waiting.
+        const wake = e.origin.kind === 'plugin' && e.origin.name === $.plugin.name && e.text !== guiding;
+        if (wake) greeted = true;
         else apply($, resumed(watch));
         if (greeted || e.isMeta || e.command) return next(e);
         // ponytail: a /clear starts a conversation that gets no count; reset greeted at session.end if it matters.
@@ -545,6 +587,19 @@ export const register: Register = on => {
         return openThread($, here(e), e);
     });
 
+    on('tool.call', { tool: 'mcp__local-reviews__write_guide' }, async ($, e: any) => {
+        await follow($);
+        const res = await inSession($, here(e), session => api($, 'POST', `/api/sessions/${session}/guide`, { intent: e.intent, diagram: e.diagram, chapters: e.chapters }));
+        if (res.status !== 200) return { deny: res.body.error };
+        const { on: stamp, chapters } = res.body.guide;
+        const placed = new Set(chapters.flatMap((chapter: any) => chapter.files.map((file: any) => file.path)));
+        // The diff the server checked the guide on, cached there.
+        const shown = await api($, 'GET', `/api/sessions/${res.body.id}/diff?base=${stamp.base}&tree=${stamp.tree}`);
+        const left: string[] | null = shown.status === 200 ? shown.body.files.map((file: any) => file.path).filter((path: string) => !placed.has(path)) : null;
+        const files = left ? `, ${placed.size} of ${placed.size + left.length} files.${left.length ? ` Not placed: ${left.join(', ')}` : ''}` : '.';
+        return { result: `Written on ${stamp.ref} (${stamp.base.slice(0, 7)}). ${chapters.length} chapter${chapters.length === 1 ? '' : 's'}${files}` };
+    });
+
     on('command.run', { command: 'review-local' }, async ($, e) => {
         await follow($);
         // Claude may have moved the mod to another worktree of the repository than the session's, without being asked to.
@@ -565,23 +620,42 @@ export const register: Register = on => {
         // The token lets the browser authenticate; it rides in the fragment, which no request carries, and the UI drops it from the address bar.
         const url = `${base}/s/${session}#token=${token}`;
         const arg = e.args.trim().toLowerCase();
-        const ides = arg === 'browser' ? [] : [{ name: 'PhpStorm', arg: 'phpstorm', launcher: await phpstorm($) }, { name: 'VS Code', arg: 'vscode', launcher: await vscode($) }];
+        const storm = arg === 'browser' ? '' : await phpstorm($);
+        const ides = arg === 'browser' ? [] : [
+            { name: 'PhpStorm', arg: 'phpstorm', launcher: storm },
+            // PhpStorm alone shows the guide.
+            { name: 'PhpStorm, with a guide', arg: 'guide', launcher: storm, guide: true },
+            { name: 'VS Code', arg: 'vscode', launcher: await vscode($) },
+        ];
         const found = ides.filter(ide => ide.launcher);
         const asked = !arg && found.length > 0;
         // A label, or the text typed under Other, in any case.
         const where = asked ? (await $.ui.ask('Where to open the review?', { options: [...found.map(ide => ide.name), 'Browser'], header: 'Review' }).catch(() => '')).trim().toLowerCase() : arg;
         const ide = ides.find(ide => where === ide.arg || where === ide.name.toLowerCase());
+        const app = ide?.guide ? 'PhpStorm' : ide?.name;
+        let guide = '';
+        if (ide?.guide) {
+            // The base the diff of the guide starts from, named in the prompt so Claude needs no tool to read it.
+            const tree = await api($, 'GET', `/api/sessions/${session}/tree`);
+            if (tree.status !== 200) return { text: `claude-reviews: ${tree.body.error}` };
+            guide = guidePrompt(at.worktree!, tree.body.base);
+        }
+        // Never awaited: the prompt opens its turn once Claude is idle; dropped by an Esc, /review-local guide is typed again.
+        const ask = () => { if (guide) void $.prompt.submit({ text: guiding = guide }).catch(() => {}); };
+        const writes = guide ? '; Claude writes the guide' : '';
         if (ide?.launcher) {
             // The request first: the IDE shows the review at its first poll, even in a project the launcher is opening.
             const shown = await api($, 'POST', `/api/sessions/${session}/show`, {});
             if (shown.status !== 200) return { text: `claude-reviews: ${shown.body.error}` };
             await detach($, [ide.launcher, at.worktree!]);
-            return { text: `claude-reviews: opened in ${ide.name}, ${url}` };
+            ask();
+            return { text: `claude-reviews: opened in ${app}, ${url}${writes}` };
         }
         // Over SSH no browser runs on this machine, and a launcher's argv would show the token to every account (/proc/<pid>/cmdline, ps): the URL is only printed.
         const ssh = !!(await $.env.get('SSH_CONNECTION') || await $.env.get('SSH_CLIENT') || await $.env.get('SSH_TTY'));
         // Without a question, the browser, also for an IDE without its launcher; a dismissed question opens nothing.
         if (!ssh && (!asked || where === 'browser' || ide)) await detach($, ['/bin/sh', '-c', 'if command -v xdg-open >/dev/null 2>&1; then xdg-open "$1"; else open "$1"; fi', 'claude-reviews', url]);
-        return { text: ide ? `claude-reviews: ${ide.name} launcher not found, opened in the browser, ${url}` : `claude-reviews: ${url}` };
+        ask();
+        return { text: ide ? `claude-reviews: ${app} launcher not found, opened in the browser, ${url}${writes}` : `claude-reviews: ${url}` };
     });
 };
