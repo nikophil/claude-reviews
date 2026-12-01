@@ -694,6 +694,24 @@ class ReviewTest {
     }
 
     @Test
+    @Order(24)
+    fun `Comment on File in the context menu of a file opens a thread on the whole file, in the editor even in the Diff view`() {
+        frame { tree("//div[@class='Tree']").rightClickPath("a.php", fullMatch = false) }
+        driver.ui.x("//div[@class='ActionMenuItem' and @text='Comment on File']").click()
+        frame {
+            x("//div[@class='ThreadView' and .//div[@text='New thread']]//div[@class='EditorTextField']").click()
+            keyboard { typeText("The whole file") }
+            keyboard { hotKey(KeyEvent.VK_CONTROL, KeyEvent.VK_ENTER) }
+        }
+        val thread = awaitSession("the thread on the file opens") { session -> session.getAsJsonArray("threads").any { it.asJsonObject.getAsJsonArray("messages")[0].asJsonObject["body"].asString == "The whole file" } }
+            .getAsJsonArray("threads").map { it.asJsonObject }.single { it.getAsJsonArray("messages")[0].asJsonObject["body"].asString == "The whole file" }
+        val anchor = thread.getAsJsonObject("anchor")
+        assertEquals(listOf("a.php", "new", 0, 0), listOf(anchor["path"].asString, anchor["side"].asString, anchor["start"].asInt, anchor["end"].asInt))
+        // The Approve refuses a Pending message.
+        post("/api/sessions/${session()["id"].asString}/threads/${thread["id"].asInt}/messages/0/delete", "{}")
+    }
+
+    @Test
     // Last whatever steps come before it: the Approve closes the session they all use.
     @Order(Int.MAX_VALUE)
     fun `an Approve while the tree has the focus empties the tool window without an exception, closes the window of a thread, and leaves the diff read-only`() {
