@@ -24,6 +24,7 @@ import com.intellij.openapi.editor.EditorKind;
 import com.intellij.openapi.editor.markup.InspectionWidgetActionProvider;
 import com.intellij.openapi.fileEditor.FileEditorManager;
 import com.intellij.openapi.fileEditor.OpenFileDescriptor;
+import com.intellij.openapi.fileEditor.TextEditor;
 import com.intellij.openapi.fileTypes.FileTypeManager;
 import com.intellij.openapi.ide.CopyPasteManager;
 import com.intellij.openapi.project.DumbAware;
@@ -79,6 +80,7 @@ import java.awt.event.MouseAdapter;
 import java.awt.event.KeyAdapter;
 import java.awt.event.KeyEvent;
 import java.awt.event.MouseEvent;
+import java.util.Arrays;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Enumeration;
@@ -494,7 +496,11 @@ public final class ReviewToolWindow implements ToolWindowFactory, DumbAware {
                     @Override
                     public void actionPerformed(AnActionEvent event) {
                         VirtualFile local = local();
-                        Editor editor = local == null ? null : FileEditorManager.getInstance(project).openTextEditor(new OpenFileDescriptor(project, local, 0, 0), false);
+                        if (local == null) return;
+                        // Every opener of FileEditorManager that returns its editor is deprecated in 2026.3, and their replacements are not in 2026.2.
+                        new OpenFileDescriptor(project, local, 0, 0).navigate(false);
+                        Editor editor = Arrays.stream(FileEditorManager.getInstance(project).getEditors(local))
+                            .filter(TextEditor.class::isInstance).map(e -> ((TextEditor) e).getEditor()).findFirst().orElse(null);
                         List<Threads> threads = editor == null ? null : editor.getUserData(Threads.KEY);
                         if (threads != null) threads.get(0).draft(0, 0);
                     }

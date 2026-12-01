@@ -5,8 +5,12 @@ IDE=${PHPSTORM_HOME:-$HOME/.local/share/JetBrains/Toolbox/apps/phpstorm}
 OUT=var/phpstorm
 rm -rf "$OUT"
 mkdir -p "$OUT/classes/META-INF" "$OUT/local-reviews/lib"
+CP="$IDE/lib/*"
+# Since 2026.3, version control is a bundled plugin; before, its classes are in lib/, and -Xlint:path rejects a missing folder.
+VCS=$IDE/plugins/platform-vcs-plugin/lib
+if [ -d "$VCS" ]; then CP="$CP:$VCS/*:$VCS/modules/*"; fi
 "$IDE/jbr/bin/javac" -Xlint:all -Werror --release 21 -d "$OUT/classes" \
-    -cp "$IDE/lib/*" \
+    -cp "$CP" \
     phpstorm/src/localreviews/*.java
 "$IDE/jbr/bin/java" -cp "$OUT/classes:$IDE/lib/*" localreviews.PlacementCheck
 rm "$OUT/classes/localreviews/PlacementCheck.class"
