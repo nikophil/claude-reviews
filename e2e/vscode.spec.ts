@@ -1,4 +1,4 @@
-import { expect, test, type Page } from './fixtures.ts';
+import { expect, test, type Locator, type Page } from './fixtures.ts';
 import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { removeRepos, repo, write } from '../server/fixture.ts';
@@ -39,6 +39,18 @@ async function open(page: Page, dir: string, { view = true } = {}) {
         }).toPass();
     }
     return sidebar;
+}
+
+/**
+ * Opens the diff of `name` from its file in the view, until its tab shows:
+ * a redraw of the tree between the press and the release of the mouse drops the click, which then opens nothing.
+ */
+async function openDiff(page: Page, view: Locator, name: string) {
+    const tab = page.getByRole('tab', { name: `${name} (`, selected: true });
+    await expect(async () => {
+        await view.getByRole('treeitem', { name: new RegExp(`^${name.replaceAll('.', '\\.')}`) }).click({ timeout: 1000 });
+        await expect(tab).toBeVisible({ timeout: 2000 });
+    }).toPass();
 }
 
 /** Opens a new thread on line `line` of the editor, from the + of the gutter. */
@@ -332,7 +344,7 @@ test('a file opens in its diff against the base, with the threads of both sides'
     await thread('a.txt', 'old', 2, 'Why not **two**?');
     const view = await open(page, dir);
 
-    await view.getByRole('treeitem', { name: /^a\.txt/ }).click();
+    await openDiff(page, view, 'a.txt');
 
     await expect(page.getByRole('tab', { name: /a\.txt \([0-9a-f]{7} ↔ Working tree\)/ })).toBeVisible();
     await expect(page.locator('.editor-instance .view-line', { hasText: /^two$/ }).first()).toBeVisible();
@@ -343,14 +355,14 @@ test('a file opens in its diff against the base, with the threads of both sides'
 test('the toolbar of the diff marks its file Viewed and shows the diff of the next file, and unmarks it in place', async ({ page }) => {
     const { dir, session } = await worktree(page);
     const view = await open(page, dir);
-    await view.getByRole('treeitem', { name: /^a\.txt/ }).click();
+    await openDiff(page, view, 'a.txt');
 
     await page.locator('.editor-actions').getByRole('button', { name: 'Mark as Viewed' }).click();
 
     await expect.poll(async () => Object.keys((await session()).viewed)).toEqual(['a.txt']);
     await expect(view.getByRole('treeitem', { name: /^a\.txt/ }).getByRole('checkbox')).toBeChecked();
     await expect(page.getByRole('tab', { name: /b\.ts \([0-9a-f]{7} ↔ Working tree\)/ })).toBeVisible();
-    await view.getByRole('treeitem', { name: /^a\.txt/ }).click();
+    await openDiff(page, view, 'a.txt');
     await page.locator('.editor-actions').getByRole('button', { name: 'Viewed' }).click();
     await expect.poll(async () => Object.keys((await session()).viewed)).toEqual([]);
     await expect(page.locator('.editor-actions').getByRole('button', { name: 'Mark as Viewed' })).toBeVisible();
@@ -363,7 +375,7 @@ test('the toolbar of the diff warns that the Claude session waits for my answer,
     await page.request.post(`${route}/send`, { data: { tree: (await (await page.request.get(`${route}/diff`)).json()).tree } });
     await listen('&blocked');
     const view = await open(page, dir);
-    await view.getByRole('treeitem', { name: /^a\.txt/ }).click();
+    await openDiff(page, view, 'a.txt');
     const warning = page.locator('.editor-actions').getByRole('button', { name: /^Claude is waiting for your answer in its session/ });
     await expect(warning).toBeVisible();
 
@@ -378,7 +390,7 @@ test('Next Thread and Previous Thread go from thread to thread, in the diff from
     const view = await open(page, dir);
     const actions = page.locator('.editor-actions');
     const tab = (name: RegExp) => page.getByRole('tab', { name, selected: true });
-    await view.getByRole('treeitem', { name: /^a\.txt/ }).click();
+    await openDiff(page, view, 'a.txt');
 
     await actions.getByRole('button', { name: 'Next Thread' }).click();
     await expect(tab(/^a\.txt \(/)).toBeVisible();
