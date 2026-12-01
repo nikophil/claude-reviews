@@ -41,10 +41,15 @@ import org.junit.jupiter.api.MethodOrderer
 import org.junit.jupiter.api.Order
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestMethodOrder
+import org.junit.jupiter.api.extension.ExtensionContext
+import org.junit.jupiter.api.extension.InvocationInterceptor
+import org.junit.jupiter.api.extension.ReflectiveInvocationContext
+import org.junit.jupiter.api.extension.RegisterExtension
 import org.kodein.di.direct
 import org.kodein.di.instance
 import java.awt.Point
 import java.awt.event.KeyEvent
+import java.lang.reflect.Method
 import java.net.URI
 import java.net.URLEncoder
 import java.net.http.HttpClient
@@ -62,6 +67,15 @@ import kotlin.time.Duration.Companion.minutes
  */
 @TestMethodOrder(MethodOrderer.OrderAnnotation::class)
 class ReviewTest {
+    // Hard references to the components a test finds: the IDE holds them weakly otherwise, and a garbage collection between finding one and calling it expires it.
+    @JvmField
+    @RegisterExtension
+    val hardReferences = object : InvocationInterceptor {
+        override fun interceptTestMethod(invocation: InvocationInterceptor.Invocation<Void>, invocationContext: ReflectiveInvocationContext<Method>, extensionContext: ExtensionContext) {
+            driver.withContext { invocation.proceed() }
+        }
+    }
+
     companion object {
         // Not 7778 nor 7779, the ports of a real server and of Playwright.
         private const val PORT = "7780"
@@ -398,6 +412,8 @@ class ReviewTest {
     fun `Space on a file of the tree unmarks it Viewed and stays there, then marks it and selects the next file not viewed`() {
         frame {
             tree("//div[@class='Tree']").clickPath("a.php", fullMatch = false)
+            // The click selects the row on the EDT: a Space before it lands on next.php, still selected, or elsewhere.
+            repeat(50) { if (selected() != "a.php") Thread.sleep(200) }
             keyboard { space() }
             awaitSession("a.php is no longer viewed") { it.getAsJsonObject("viewed")?.has("a.php") == false }
             assertEquals("a.php", selected())

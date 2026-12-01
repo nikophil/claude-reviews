@@ -39,7 +39,7 @@ jobs:
         with:
           name: phpstorm-ui-test
           path: |
-            phpstorm/ui-test/out/ide-tests/tests/*/*/log
+            out/ide-tests/tests/*/*/log
             phpstorm/ui-test/build/reports
             var/phpstorm/verifier
 
