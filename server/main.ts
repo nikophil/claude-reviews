@@ -4,7 +4,7 @@ import { chmod, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { extname, join } from 'node:path';
-import { addMessage, approve, bases, checkPlacement, chooseBase, closedSessions, currentTree, dataDir, deleteMessage, editMessage, exclusive, file, findSession, getSession, httpError, inbox, listSessions, markViewed, openSession, openThread, placed, replies, resolve, send, sessionDiff, setReadonly, show, treeLines } from './sessions.ts';
+import { addMessage, approve, bases, checkPlacement, chooseBase, closedSessions, currentTree, dataDir, deleteMessage, editMessage, exclusive, file, findSession, getSession, httpError, inbox, listSessions, markViewed, openSession, openThread, placed, replies, resolve, send, sessionDiff, setReadonly, show, treeLines, writeGuide } from './sessions.ts';
 
 const UI = join(import.meta.dirname, '..', 'ui');
 const TYPES: Record<string, string> = {
@@ -233,7 +233,7 @@ async function route(method: string, { pathname: path, searchParams }: URL, body
     }
     if (path === '/api/sessions' && method === 'POST') return openSession(body.worktree);
     const [, id, action = '', thread, threadAction = '', index, messageAction = 'edit'] = path.match(
-        /^\/api\/sessions\/([0-9a-f]{16})(?:\/(diff|tree|file|lines|bases|base|threads|send|approve|viewed|show|turn-complete))?(?:\/(\d+)\/(messages|resolve|unresolve|readonly)(?:\/(\d+)(?:\/(delete))?)?)?$/) ?? [];
+        /^\/api\/sessions\/([0-9a-f]{16})(?:\/(diff|tree|file|lines|bases|base|threads|send|approve|viewed|show|turn-complete|guide))?(?:\/(\d+)\/(messages|resolve|unresolve|readonly)(?:\/(\d+)(?:\/(delete))?)?)?$/) ?? [];
     switch (id && `${method} ${action}/${threadAction}${index === undefined ? '' : `/${messageAction}`}`) {
         case 'GET /': return getSession(id);
         case 'GET diff/': return sessionDiff(id, searchParams);
@@ -252,6 +252,7 @@ async function route(method: string, { pathname: path, searchParams }: URL, body
         case 'POST send/': return exclusive(() => send(id, body));
         case 'POST viewed/': return exclusive(() => markViewed(id, body));
         case 'POST approve/': return exclusive(() => approve(id));
+        case 'POST guide/': return exclusive(() => writeGuide(id, body));
         case 'POST show/': return show(id);
         case 'POST turn-complete/': {
             const session = await getSession(id);
