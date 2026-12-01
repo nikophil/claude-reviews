@@ -1,5 +1,5 @@
 import type { EngineInterface, Register } from 'claude-code';
-import { delivered, due, forked, forkEnded, forking, forkPrompt, forks, greet, idle, listeners, look, notified, prompt, resumed, sending, start, status, submitted, touched, turnEnded, turnStarted, type Seen, type Watch } from './watch.ts';
+import { delivered, due, forked, forkEnded, forking, forkPrompt, forks, greet, idle, inside, listeners, look, notified, prompt, resumed, sending, start, status, submitted, touched, turnEnded, turnStarted, type Seen, type Watch } from './watch.ts';
 
 type Thread = { id: number; status: string | null; readonly?: boolean; anchor: any; at?: { start: number; end: number } | null; messages: { author: string; body: string; date: string | null; review?: number }[] };
 type Session = { id: string; sends: number; reanchoredOn?: { base: string; tree: string }; reviews?: { review: number; body: string; readonly: boolean }[]; threads: Thread[] };
@@ -76,27 +76,51 @@ let uid: string | undefined;
 let registered = 0;
 /** The loops of the Claude session, '' the main one, else a subagent's id, that wait for my answer: a permission dialog, or a question. */
 let blocked = new Set<string>();
+/** The start of a server under way, which every call that finds none joins. */
+let starting: Promise<boolean> | undefined;
+/** When the last start failed: none again for 30 s, or the 2 s poll would launch a node every 2 s. */
+let failedAt = -Infinity;
+/** The last failure logged, which a start failing the same way does not log again. */
+let reported: string | undefined;
 
 const silent = () => `claude-reviews does not answer${base ? ` on ${base}` : ''}`;
 
 /**
  * A call to the server; one that does not answer within 2 s, or not in JSON, comes back as status 0 and an error.
  * None reaches a port another account took since the mod adopted it: a squatter of a dead server's port must not feed Claude its threads.
+ * Without an answer, it adopts the server the endpoint file names now, or starts one, then makes the call once more.
  */
 async function api($: EngineInterface, method: string, path: string, body?: object): Promise<{ status: number; body: any }> {
     const res = await call($, method, path, body);
     if (res.status !== 0) return res;
-    // A newer mod of another Claude session restarts the server on another port, and writes it to the endpoint file.
     const ep = await endpoint($);
-    if (!ep || `http://127.0.0.1:${ep.port}` === base) return res;
-    adopt(ep);
+    // A newer mod of another Claude session restarts the server on another port, and writes it to the endpoint file.
+    if (ep && `http://127.0.0.1:${ep.port}` !== base) adopt(ep);
+    // A server killed since, with the Claude session that started it: this call starts the next one.
+    else if (!await revive($, ep)) return res;
     return call($, method, path, body);
+}
+
+/** Starts a server, or joins the start under way, unless one failed less than 30 s ago; whether a server now answers. Its failure goes to the transcript, once. */
+function revive($: EngineInterface, ep: { port: number; token: string } | null): Promise<boolean> {
+    if (starting || Date.now() - failedAt < 30_000) return starting ?? Promise.resolve(false);
+    const mine = registered;
+    const started = starting = serve($, ep).then(() => {
+        reported = undefined;
+        return true;
+    }, (error: Error) => {
+        // A module registered again meanwhile keeps its own state.
+        if (registered !== mine) return false;
+        failedAt = Date.now();
+        if (error.message !== reported) $.ui.log(`claude-reviews: ${reported = error.message}`);
+        return false;
+    }).finally(() => { if (starting === started) starting = undefined; });
+    return started;
 }
 
 async function call($: EngineInterface, method: string, path: string, body?: object): Promise<{ status: number; body: any }> {
     if (!base) return { status: 0, body: { error: silent() } };
-    // ponytail: the mod starts a server of its own at session.start only; start one from the poll if squatters ever show mid-session.
-    if (await foreign($, Number(new URL(base).port))) return { status: 0, body: { error: `${base} is held by another account: start the Claude session again for a server of your own` } };
+    if (await foreign($, Number(new URL(base).port))) return { status: 0, body: { error: `${base} is held by another account; no server of your own answers yet` } };
     const auth = token ? { authorization: `Bearer ${token}` } : {};
     const init = body === undefined
         ? { method, headers: auth }
@@ -160,10 +184,17 @@ function enter(next: { top: string; common: string } | undefined): void {
 async function moved($: EngineInterface, e: { tool: string; [argument: string]: unknown }, failed: boolean): Promise<void> {
     const cwd = await $.session.cwd();
     // The root, where the shell returns after a cd it does not keep.
-    const dir = touched(e, { shell, cwd, home: root!, failed });
+    const to = touched(e, { shell, cwd, home: root!, failed });
     shell = cwd;
-    const found = dir && await top($, dir);
-    if (found && found.common === common) enter(found);
+    if (!to) return;
+    const found = await top($, to.dir);
+    if (!found || found.common !== common || found.top === main.worktree) return;
+    // Under the followed worktree as Claude wrote the path, through a symlink into another worktree: git answers that worktree, where Claude does not work.
+    // A worktree nested in the followed one is still another worktree.
+    if (inside(to.dir, main.worktree) && !inside(found.top, main.worktree)) return;
+    // A file ignored there belongs to no diff: notes, a build. A cd, though, says where Claude now works.
+    if (to.file && (await $.process.run(['git', 'check-ignore', '-q', '--', to.file.slice(to.file.lastIndexOf('/') + 1)], { cwd: to.dir }).catch(() => null))?.exitCode !== 1) return;
+    enter(found);
 }
 
 /** Follows the session's root, which /cd and EnterWorktree move. */
@@ -301,9 +332,10 @@ async function serve($: EngineInterface, ep: { port: number; token: string } | n
         }
     }
     const data = await dataDir($);
-    // umask 077 keeps the data directory and server.log private; nohup and the redirections let the server outlive this Claude session.
+    // umask 077 keeps the data directory and server.log private; nohup and the redirections let the server outlive this Claude session,
+    // and setsid takes it out of the session and process group of this Claude session, which a launcher may kill whole once it ends; macOS has no setsid.
     // ponytail: server.log grows without bound; rotate it if it ever gets big.
-    await $.process.run(['/bin/sh', '-c', `umask 077; mkdir -p "$2"; trap '' HUP; nohup node "$1" >> "$2/server.log" 2>&1 </dev/null &`,
+    await $.process.run(['/bin/sh', '-c', `umask 077; mkdir -p "$2"; trap '' HUP; s=; command -v setsid >/dev/null 2>&1 && s=setsid; $s nohup node "$1" >> "$2/server.log" 2>&1 </dev/null &`,
         'claude-reviews', `${$.plugin.root}/server/main.ts`, data], { cwd: $.plugin.root });
     // A server that fails at once, on an old node or a port taken, would leave every call unanswered without a word.
     const mine = registered;
@@ -348,6 +380,7 @@ function excerpt(hunk: { header: string; lines: { type: 'context' | 'add' | 'del
 export const register: Register = on => {
     // Each register starts afresh, as a reloaded module does: the node tests register it several times.
     [base, token, root, main, pins, common, shell, watch, greeted, shown, uid, blocked] = ['', '', undefined, { worktree: undefined, session: undefined }, new Map(), undefined, '', start, false, undefined, undefined, new Set()];
+    [starting, failedAt, reported] = [undefined, -Infinity, undefined];
     registered++;
 
     // Registered first, so that it holds every tool call, this mod's own included: a call that waited for my answer ends with it, run or refused.
@@ -387,7 +420,7 @@ export const register: Register = on => {
         for (const tool of TOOLS) await $.tool.register({ ...tool, isDeferred: false });
         await $.command.register({ name: 'review-local', description: 'Opens the claude-reviews session of this worktree in PhpStorm, VS Code or the browser: phpstorm, vscode, browser, or a question', immediate: true });
         // Not awaited: a poll before the server is ready fails, and leaves the watch as it is.
-        serve($, ep).catch(error => $.ui.log(`claude-reviews: ${(error as Error).message}`));
+        void revive($, ep);
         // ponytail: an interval the engine ends (a refused period) is not armed again; re-arm at turn.complete if wakes go missing.
         $.clock.every(2000, async () => {
             await follow($);
@@ -408,7 +441,7 @@ export const register: Register = on => {
         else apply($, resumed(watch));
         if (greeted || e.isMeta || e.command) return next(e);
         // ponytail: a /clear starts a conversation that gets no count; reset greeted at session.end if it matters.
-        // ponytail: while the server does not answer, each prompt waits for it, up to 2 s; stop asking after a few if it shows.
+        // ponytail: while the server does not answer, each prompt waits for it, up to 2 s, and up to 5 s more for the start of a server, once per 30 s; stop asking after a few if it shows.
         // ponytail: the review message of the last Send comes again in a Claude session that already answered it; keep its delivery on the server if it shows.
         const at = main;
         const found = await find($, at.worktree);

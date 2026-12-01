@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
-import { dataHome, removeRepos, repo, worktree, write } from '../server/fixture.ts';
+import { dataHome, git, removeRepos, repo, worktree, write } from '../server/fixture.ts';
 import { notification, start } from '../server/main.ts';
 import { register } from './register.ts';
 import { forkPrompt, prompt } from './watch.ts';
@@ -43,9 +43,10 @@ async function api(method: string, path: string, body?: unknown): Promise<any> {
  * `serverPort`, the port the harness writes into the endpoint file for the mod to find; `launcher` and `code`, the PhpStorm and VS Code launchers the mod finds, none by default;
  * `choice`, the answer to its question, none for a dismissed one; `down`, whether the server fails from the start;
  * `env`, variables the mod reads instead of this process's (SSH_* left out unless given); `uid` and `procNet`, what `id -u` and `cat /proc/net/tcp…` print, empty by default
- * (an unknown owner, trusted); `endpointText`, the endpoint file written instead of the one naming `serverPort`; `sleep`, what $.clock.sleep waits for, nothing by default.
+ * (an unknown owner, trusted); `endpointText`, the endpoint file written instead of the one naming `serverPort`; `sleep`, what $.clock.sleep waits for, nothing by default;
+ * `launched`, what the launch of a server does instead of starting one, nothing by default.
  */
-async function mod(cwd: string, { serverPort = port as number | string, launcher = '', code = '', choice = undefined as string | undefined, down = false, env = {} as Record<string, string>, uid = '', procNet = '', endpointText = undefined as string | undefined, sleep = async () => {} } = {}) {
+async function mod(cwd: string, { serverPort = port as number | string, launcher = '', code = '', choice = undefined as string | undefined, down = false, env = {} as Record<string, string>, uid = '', procNet = '', endpointText = undefined as string | undefined, sleep = async () => {}, launched = () => {} } = {}) {
     let proc = procNet;
     const hooks: { event: string; matcher: Record<string, string>; hook: Function }[] = [];
     const on = (event: string, matcher: any, hook?: Function) => {
@@ -82,6 +83,7 @@ async function mod(cwd: string, { serverPort = port as number | string, launcher
                 if (argv[0] === 'cat') return { exitCode: 0, stdout: proc, stderr: '' };
                 if (argv[3] === 'phpstorm-launcher') return { exitCode: 0, stdout: launcher && `${launcher}\n`, stderr: '' };
                 if (argv[3] === 'vscode-launcher') return { exitCode: 0, stdout: code && `${code}\n`, stderr: '' };
+                if (argv.at(-2) === `${ROOT}/server/main.ts`) launched();
                 if (argv[0] !== 'git') return { exitCode: 0, stdout: '', stderr: '' };
                 const git = spawnSync(argv[0], argv.slice(1), { cwd: init?.cwd ?? cwd, encoding: 'utf8' });
                 return { exitCode: git.status, stdout: git.stdout, stderr: git.stderr };
@@ -423,7 +425,7 @@ test('after an Approve, open_thread opens a new session of the worktree', async 
     assert.equal(open.threads[0].messages[0].body, 'A new look');
 });
 
-test('when the server does not answer, the tools and /review-local say so instead of failing', async () => {
+test('when no server answers and none starts, the tools and /review-local say so instead of failing', async () => {
     const claude = await mod(repo({ 'a.txt': 'a\n' }), { serverPort: await nobody() });
 
     const replied = await claude.tool('reply_to_thread', { id: 1, body: 'Hi' });
@@ -521,7 +523,7 @@ async function impostor(answer: (path: string, res: any) => void): Promise<{ por
 
 const DATA = join(process.env.XDG_DATA_HOME!, 'claude-reviews');
 const LAUNCH = ['/bin/sh', '-c',
-    `umask 077; mkdir -p "$2"; trap '' HUP; nohup node "$1" >> "$2/server.log" 2>&1 </dev/null &`,
+    `umask 077; mkdir -p "$2"; trap '' HUP; s=; command -v setsid >/dev/null 2>&1 && s=setsid; $s nohup node "$1" >> "$2/server.log" 2>&1 </dev/null &`,
     'claude-reviews', `${ROOT}/server/main.ts`, DATA];
 
 const launches = (claude: { seen: { run: string[][] } }) => claude.seen.run.filter(argv => argv.at(-2) === `${ROOT}/server/main.ts`);
@@ -620,6 +622,73 @@ test('a port that accepts without answering holds neither a prompt, nor the end 
 
     assert.equal(submitted.text, 'Hello');
     assert.match(listed.deny, /does not answer/);
+});
+
+test('the server starts in a session of its own where setsid exists: what kills the process group of the Claude session that started it leaves it alive', async () => {
+    const bin = mkdtempSync(join(tmpdir(), 'claude-reviews-bin-'));
+    const out = join(bin, 'out');
+    // A node that tells the session it runs in, instead of serving.
+    write(bin, { node: `#!/bin/sh\nps -o sid= -p $$ > "${out}.tmp" && mv "${out}.tmp" "${out}"\n` });
+    spawnSync('chmod', ['+x', join(bin, 'node')]);
+
+    spawnSync(LAUNCH[0], [...LAUNCH.slice(1, -1), bin], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
+    await until(() => existsSync(out));
+
+    const ours = spawnSync('ps', ['-o', 'sid=', '-p', String(process.pid)], { encoding: 'utf8' }).stdout.trim();
+    assert.notEqual(readFileSync(out, 'utf8').trim(), '');
+    assert.notEqual(readFileSync(out, 'utf8').trim(), ours);
+});
+
+/** A claude-reviews server of this version on a port of its own, which the test stops as a signal would. */
+async function doomed(): Promise<{ port: number; kill: () => Promise<void> }> {
+    const { version } = JSON.parse(await readFile(join(ROOT, '.claude-plugin/plugin.json'), 'utf8'));
+    const doomed = createServer((_, res) => res.end(JSON.stringify({ app: 'claude-reviews', version })));
+    await new Promise<void>(resolve => doomed.listen(0, '127.0.0.1', resolve));
+    return {
+        port: (doomed.address() as AddressInfo).port,
+        kill: async () => { doomed.closeAllConnections(); await new Promise(resolve => doomed.close(resolve)); },
+    };
+}
+
+test('a server that died since the mod adopted it is started again by the next call that finds none, which is then made once more', async () => {
+    const { dir, id } = await session();
+    const dead = await doomed();
+    // The launch stands in for the server, which writes its endpoint once it listens.
+    const claude = await mod(dir, { serverPort: dead.port, launched: () => writeFileSync(join(DATA, 'endpoint'), JSON.stringify({ port, token: (server as unknown as { token: string }).token })) });
+    await new Promise(resolve => setTimeout(resolve, 100));
+    assert.deepEqual(launches(claude), []);
+    await dead.kill();
+
+    await claude.poll();
+    await send(id, 'And this?');
+    await claude.poll();
+    const listed = await claude.tool('list_open_threads');
+    const opened = await claude.fire('command.run', { command: 'review-local', args: 'browser' });
+
+    assert.deepEqual(launches(claude), [LAUNCH]);
+    assert.deepEqual(claude.seen.submitted, [prompt(dir, 2)], 'the poll sees the Send made after the start');
+    assert.equal(JSON.parse(listed.result).threads.length, 2);
+    assert.match(opened.text, new RegExp(`127\\.0\\.0\\.1:${port}/s/${id}#token=`));
+    assert.deepEqual(claude.seen.log, []);
+});
+
+test('a start that fails is not tried again for 30 s by the calls that find no server, and its failure is logged once', async () => {
+    const { dir } = await session();
+    const dead = await doomed();
+    const claude = await mod(dir, { serverPort: dead.port });
+    await new Promise(resolve => setTimeout(resolve, 100));
+    await dead.kill();
+
+    const listed = await claude.tool('list_open_threads');
+    await claude.poll();
+    await claude.poll();
+    const opened = await claude.fire('command.run', { command: 'review-local', args: 'browser' });
+
+    assert.deepEqual(launches(claude), [LAUNCH]);
+    assert.match(listed.deny, /does not answer/);
+    assert.match(opened.text, /does not answer/);
+    assert.equal(claude.seen.log.length, 1, claude.seen.log.join('\n'));
+    assert.match(claude.seen.log[0], /did not start/);
 });
 
 test('a turn interrupted or ended on an error is not relaunched', async () => {
@@ -791,6 +860,55 @@ test('a write in another repository, a subagent\'s write or cd, a refused write 
     assert.equal(await last(first.id), 'Here');
     assert.equal(await last(second.id), 'Second');
     assert.equal(await last(other.id), 'Other');
+});
+
+/** A repository whose notes/ is ignored and holds a note, beside shared/, not ignored, and a worktree of it where notes and shared are symlinks to these, each with its session. */
+async function notes(): Promise<{ main: { dir: string; id: string }; feature: { dir: string; id: string } }> {
+    const main = await session(['Main'], repo({ 'a.txt': 'one\ntwo\nthree\n', '.gitignore': 'notes/\n' }));
+    write(main.dir, { 'notes/x.md': 'x\n', 'shared/x.md': 'x\n' });
+    const feature = await session(['Feature'], worktree(main.dir));
+    symlinkSync(join(main.dir, 'notes'), join(feature.dir, 'notes'));
+    symlinkSync(join(main.dir, 'shared'), join(feature.dir, 'shared'));
+    return { main, feature };
+}
+
+test('a write through a symlink of the followed worktree that leads into another worktree of the repository leaves the review where it is, even to a file not ignored there', async () => {
+    const { main, feature } = await notes();
+    const claude = await mod(feature.dir);
+
+    await claude.fire('tool.call', { tool: 'Edit', file_path: join(feature.dir, 'shared', 'x.md'), old_string: 'x', new_string: 'y' });
+    await claude.fire('tool.call', { tool: 'Write', file_path: 'shared/y.md', content: '' });
+    await claude.tool('reply_to_thread', { id: 1, body: 'Here' });
+
+    assert.equal(await last(feature.id), 'Here');
+    assert.equal(await last(main.id), 'Main');
+});
+
+test('a write of a file ignored in another worktree of the repository leaves the review where it is; a file not ignored there moves it', async () => {
+    const { main, feature } = await notes();
+    const claude = await mod(feature.dir);
+
+    await claude.fire('tool.call', { tool: 'Edit', file_path: join(main.dir, 'notes', 'x.md'), old_string: 'x', new_string: 'y' });
+    await claude.tool('reply_to_thread', { id: 1, body: 'Here' });
+    await claude.fire('tool.call', { tool: 'Write', file_path: join(main.dir, 'b.txt'), content: '' });
+    await claude.tool('reply_to_thread', { id: 1, body: 'There' });
+
+    assert.equal(await last(feature.id), 'Here');
+    assert.equal(await last(main.id), 'There');
+});
+
+test('a write in a worktree that lies inside the followed one moves the review there', async () => {
+    const main = await session(['Main'], repo({ 'a.txt': 'one\ntwo\nthree\n', '.gitignore': '.worktrees/\n' }));
+    const dir = join(main.dir, '.worktrees', 'nested');
+    git(main.dir, 'worktree', 'add', '-q', '-b', 'nested', dir);
+    const nested = await session(['Nested'], dir);
+    const claude = await mod(main.dir);
+
+    await claude.fire('tool.call', { tool: 'Write', file_path: join(dir, 'b.txt'), content: '' });
+    await claude.tool('reply_to_thread', { id: 1, body: 'Here' });
+
+    assert.equal(await last(nested.id), 'Here');
+    assert.equal(await last(main.id), 'Main');
 });
 
 test('a wake still in flight when the worktree changes settles without touching the watch of the new worktree', async () => {
@@ -1018,6 +1136,7 @@ test('a server that stopped answering since the mod adopted it, as one a newer m
 test('a server whose port another account took since the mod adopted it is no longer called: the tools say so', async () => {
     const { dir } = await session();
     const claude = await mod(dir, { uid: '1000' });
+    await new Promise(resolve => setTimeout(resolve, 100));
     claude.hold(listening(port, 4242));
     const before = claude.seen.fetched.length;
 
@@ -1025,6 +1144,7 @@ test('a server whose port another account took since the mod adopted it is no lo
 
     assert.match(listed.deny, /another account/);
     assert.equal(claude.seen.fetched.length, before);
+    assert.deepEqual(launches(claude), [LAUNCH], 'a server of its own, on another port');
 });
 
 test('over SSH, /review-local launches no browser, whose argv would show the token to every account, and prints the URL', async () => {

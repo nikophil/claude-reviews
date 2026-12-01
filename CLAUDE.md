@@ -183,12 +183,16 @@ The server serves the UI and a JSON API, for the UI and the mod.
 - It follows the same way the last worktree of the repository (same `--git-common-dir`) that the main loop touched:
   the folder of the file of an Edit, a Write or a NotebookEdit neither refused nor failed, or the directory of the shell after a Bash call that changed it, a `cd` the shell kept;
   `cd <dir> && …`, which the shell does not keep outside the working directories, or after which it goes back to the root, a subagent's call and a file of another repository leave the review where it is.
+  So do a write whose path, as Claude wrote it, lies under the followed worktree, even through a symlink into another worktree, unless in a worktree nested in the followed one,
+  and a write of a file that `git check-ignore` reports ignored in the other worktree: it belongs to no diff; a `cd` there still moves the review.
 - It finds the server through `<data>/endpoint`, from which it reads the port and the token; without a file, with a corrupt file, if another account listens on its port, or if the server it names does not answer, it starts one.
-- A call that gets no answer reads the `endpoint` again: when it names another server, which a newer mod of another Claude session started, the mod adopts it and makes the call once more.
-- It runs `node <plugin root>/server/main.ts` detached by `nohup`, under `umask 077`, from the root of the plugin, its output in `<data>/server.log`;
+- A call that gets no answer reads the `endpoint` again: when it names another server, which a newer mod of another Claude session started, the mod adopts it and makes the call once more;
+  otherwise it starts a server, or joins the start under way, then makes the call once more: the poll, the tools and `/review-local` bring back a server killed since.
+  A start that failed is not tried again for 30 s, and the same failure goes to `$.ui.log` once.
+- It runs `node <plugin root>/server/main.ts` detached by `nohup`, and by `setsid` where it exists (not on macOS), out of the process group of the Claude session, under `umask 077`, from the root of the plugin, its output in `<data>/server.log`;
   then it waits for the server to rewrite `endpoint` and answer, for 5 s, and on failure writes through `$.ui.log` the path of `server.log` and its last lines.
 - Each call to the server carries the token in `Authorization: Bearer <token>`; a server of another account, which has another token, rejects it.
-  It no longer calls a port that another account has taken since: the tools say so, and a new Claude session starts a server of its own.
+  It no longer calls a port that another account has taken since: the tools say so, and the mod starts a server of its own.
 - It stops an older version of claude-reviews through `POST /api/shutdown` then starts it again; it uses a newer version as is, so that two Claude sessions of different versions do not stop each other's server.
 - When the port of the `endpoint`, held by its account, answers something other than claude-reviews, or does not answer within 2 s, nothing starts: the mod reports it through `$.ui.log`, a line of the transcript that the model does not read, and polls anyway.
 - `list_open_threads()` returns `worktree`, the root its files are relative to, `base`, the commit of the base of the session, and, except for Resolved threads and threads without a published message, the id, the status, `outdated`, the file, the side, the range re-anchored on this base on the `old` side and on the working tree on the `new` side (the one of the Anchor if it is Outdated), the lines of the Anchor and the published messages.

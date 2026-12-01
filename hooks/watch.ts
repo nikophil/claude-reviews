@@ -180,18 +180,29 @@ export function resumed(watch: Watch): Watch {
 }
 
 /**
- * The directory a call of the main loop leads the mod to: the folder of the file Edit, Write or NotebookEdit wrote, a relative path read from `cwd`,
+ * Where a call of the main loop leads the mod: the folder of the file Edit, Write or NotebookEdit wrote, and that file, a relative path read from `cwd`,
  * or `cwd`, the shell's directory after a Bash call, once it differs from `shell`, the one before; undefined for any other call.
  * `home` is the folder the shell returns to after a cd it does not keep, `failed` whether the call ended on an error.
+ * The path is the one Claude wrote, without its . and .. segments, not the one the symlinks it crosses lead to.
  */
-export function touched(e: { tool: string; [argument: string]: unknown }, { shell, cwd, home, failed }: { shell: string; cwd: string; home: string; failed: boolean }): string | undefined {
+export function touched(e: { tool: string; [argument: string]: unknown }, { shell, cwd, home, failed }: { shell: string; cwd: string; home: string; failed: boolean }): { dir: string; file?: string } | undefined {
     // `cd x && make` leaves the shell where it was, or brings it back home, outside the working directories: only a cd it keeps leads there, even if the command then fails.
     // ponytail: a cd Claude keeps back to home leads nowhere either; the next write there moves the review.
-    if (e.tool === 'Bash') return cwd !== shell && cwd !== home ? cwd : undefined;
-    const file = e.tool === 'NotebookEdit' ? e.notebook_path : e.tool === 'Edit' || e.tool === 'Write' ? e.file_path : undefined;
-    if (failed || typeof file !== 'string') return undefined;
-    const path = file.startsWith('/') ? file : `${cwd}/${file}`;
-    return path.slice(0, path.lastIndexOf('/')) || '/';
+    if (e.tool === 'Bash') return cwd !== shell && cwd !== home ? { dir: cwd } : undefined;
+    const written = e.tool === 'NotebookEdit' ? e.notebook_path : e.tool === 'Edit' || e.tool === 'Write' ? e.file_path : undefined;
+    if (failed || typeof written !== 'string') return undefined;
+    const segments: string[] = [];
+    for (const segment of (written.startsWith('/') ? written : `${cwd}/${written}`).split('/')) {
+        if (segment === '..') segments.pop();
+        else if (segment && segment !== '.') segments.push(segment);
+    }
+    const file = `/${segments.join('/')}`;
+    return { dir: `/${segments.slice(0, -1).join('/')}`, file };
+}
+
+/** Whether `path` is the worktree `top` or lies under it. */
+export function inside(path: string, top: string | undefined): boolean {
+    return top !== undefined && (path === top || path.startsWith(`${top}/`));
 }
 
 /** The uids of the sockets listening on `port`, from the text of /proc/net/tcp and /proc/net/tcp6. */

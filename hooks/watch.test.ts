@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { delivered, due, forked, forkEnded, forking, forkPrompt, forks, greet, idle, listeners, look, notified, prompt, resumed, sending, start, status, submitted, touched, turnEnded, turnStarted, type Watch } from './watch.ts';
+import { delivered, due, forked, forkEnded, forking, forkPrompt, forks, greet, idle, inside, listeners, look, notified, prompt, resumed, sending, start, status, submitted, touched, turnEnded, turnStarted, type Watch } from './watch.ts';
 
 /** The worktree the prompts name. */
 const W = '/w';
@@ -219,9 +219,14 @@ test('the listeners of a port are the sockets listening on it, IPv4 or IPv6, wit
 const at = { shell: '/a', cwd: '/a', home: '/a', failed: false };
 
 test('a write of the main loop leads to the folder of its file, a relative path read from the shell\'s directory', () => {
-    assert.equal(touched({ tool: 'Edit', file_path: '/b/src/a.ts' }, at), '/b/src');
-    assert.equal(touched({ tool: 'Write', file_path: 'src/a.ts' }, { ...at, cwd: '/a/web' }), '/a/web/src');
-    assert.equal(touched({ tool: 'NotebookEdit', notebook_path: '/b/n.ipynb' }, at), '/b');
+    assert.deepEqual(touched({ tool: 'Edit', file_path: '/b/src/a.ts' }, at), { dir: '/b/src', file: '/b/src/a.ts' });
+    assert.deepEqual(touched({ tool: 'Write', file_path: 'src/a.ts' }, { ...at, cwd: '/a/web' }), { dir: '/a/web/src', file: '/a/web/src/a.ts' });
+    assert.deepEqual(touched({ tool: 'NotebookEdit', notebook_path: '/b/n.ipynb' }, at), { dir: '/b', file: '/b/n.ipynb' });
+});
+
+test('the path of a write is read as written, without the . and .. segments, not through the symlinks it crosses', () => {
+    assert.deepEqual(touched({ tool: 'Write', file_path: '../b/./notes/x.md' }, { ...at, cwd: '/a/web' }), { dir: '/a/b/notes', file: '/a/b/notes/x.md' });
+    assert.deepEqual(touched({ tool: 'Write', file_path: '/a/../x.md' }, at), { dir: '/', file: '/x.md' });
 });
 
 test('a write that failed leads nowhere: it wrote nothing', () => {
@@ -229,8 +234,8 @@ test('a write that failed leads nowhere: it wrote nothing', () => {
 });
 
 test('a Bash call of the main loop leads to the shell\'s directory only once a cd changed it, even if the command then failed', () => {
-    assert.equal(touched({ tool: 'Bash', command: 'cd /b' }, { ...at, cwd: '/b' }), '/b');
-    assert.equal(touched({ tool: 'Bash', command: 'cd /b; false' }, { ...at, cwd: '/b', failed: true }), '/b');
+    assert.deepEqual(touched({ tool: 'Bash', command: 'cd /b' }, { ...at, cwd: '/b' }), { dir: '/b' });
+    assert.deepEqual(touched({ tool: 'Bash', command: 'cd /b; false' }, { ...at, cwd: '/b', failed: true }), { dir: '/b' });
     assert.equal(touched({ tool: 'Bash', command: 'cd /b && make' }, at), undefined, 'a cd the shell did not keep');
 });
 
@@ -240,6 +245,13 @@ test('a shell back in the folder the Claude session started in leads nowhere: it
 
 test('a call that writes nothing leads nowhere', () => {
     assert.equal(touched({ tool: 'Read', file_path: '/b/a.ts' }, at), undefined);
+});
+
+test('a path lies inside a worktree when it is its root or under it, not when it only starts with its name', () => {
+    assert.equal(inside('/w', '/w'), true);
+    assert.equal(inside('/w/var/notes', '/w'), true);
+    assert.equal(inside('/w-feature/src', '/w'), false);
+    assert.equal(inside('/w', undefined), false);
 });
 
 test('a Send with a review message wakes Claude even without a waiting thread, and relaunches nobody at the end of its turn', () => {
