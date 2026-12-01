@@ -50,6 +50,13 @@ export function forkPrompt(worktree: string, waiting: number, readonly = 0): str
         + 'Do not go on with its task, and do not edit the files it is working on: when a thread asks for a change there, say so in the thread instead.');
 }
 
+/** The prompt of /review-local guide: Claude writes the guide as the author of the change, or as a reader of someone else's. */
+export function guidePrompt(worktree: string, base: string): string {
+    return `claude-reviews: write the guide of the review of the worktree ${worktree} with write_guide: a reading order of its diff, \`git diff ${base}\` and the untracked files, not a hunt for bugs. `
+        + 'If you wrote this change in this conversation, write as its author: why, where to slow down, what you did not verify. '
+        + 'Otherwise write as its reader: read the description of its PR (gh pr view) and its commits (git log), order the diff by importance, and say where to slow down.';
+}
+
 /** The status line: the threads waiting for Claude, and what a drop holds, a wake, a relaunch or a review message; undefined when nothing waits. */
 export function status(watch: Watch): string | undefined {
     const what = watch.owed ?? (watch.review && 'review message');

@@ -10,7 +10,7 @@ import { after, before, test } from 'node:test';
 import { dataHome, git, removeRepos, repo, worktree, write } from '../server/fixture.ts';
 import { notification, start } from '../server/main.ts';
 import { register } from './register.ts';
-import { forkPrompt, prompt } from './watch.ts';
+import { forkPrompt, guidePrompt, prompt } from './watch.ts';
 
 dataHome();
 const ROOT = join(import.meta.dirname, '..');
@@ -488,7 +488,7 @@ test('/review-local vscode asks the IDE to show the session, then runs code on t
     assert.match(command.text, /VS Code/);
 });
 
-test('/review-local asks between the IDEs it finds and the browser, and opens VS Code on VS Code', async () => {
+test('/review-local asks between the IDEs it finds and the browser, PhpStorm with a guide only when it finds PhpStorm, and opens VS Code on VS Code', async () => {
     const { dir } = await session([]);
     const both = await mod(dir, { launcher: '/opt/bin/phpstorm', code: '/usr/bin/code', choice: 'VS Code' });
     const code = await mod(dir, { code: '/usr/bin/code', choice: 'Browser' });
@@ -496,7 +496,7 @@ test('/review-local asks between the IDEs it finds and the browser, and opens VS
     await both.fire('command.run', { command: 'review-local', args: '' });
     await code.fire('command.run', { command: 'review-local', args: '' });
 
-    assert.deepEqual(both.seen.options, [['PhpStorm', 'VS Code', 'Browser']]);
+    assert.deepEqual(both.seen.options, [['PhpStorm', 'PhpStorm, with a guide', 'VS Code', 'Browser']]);
     assert.ok(both.seen.run.some(argv => argv.includes('/usr/bin/code') && argv.includes(dir)));
     assert.deepEqual(code.seen.options, [['VS Code', 'Browser']]);
     assert.ok(!code.seen.run.some(argv => argv.includes('/usr/bin/code') && argv.includes(dir)));
@@ -1239,7 +1239,7 @@ test('a corrupt endpoint file is no server: the mod still registers its tools, a
     await until(() => launches(claude).length);
 
     assert.deepEqual(launches(claude), [LAUNCH]);
-    assert.equal(claude.seen.tools.length, 3);
+    assert.equal(claude.seen.tools.length, 4);
 });
 
 test('a launch of an earlier registration of the module neither probes nor adopts the endpoint it reads once the module registered again', async () => {
@@ -1494,4 +1494,138 @@ test('a turn that ends while the root is out of any worktree leaves Claude idle 
 
     assert.deepEqual(claude.seen.spawned, []);
     assert.deepEqual(claude.seen.submitted, [prompt(dir, 1)]);
+});
+
+/** A guide of one chapter per list of paths, as Claude passes it to write_guide. */
+function guide(...chapters: string[][]) {
+    return {
+        intent: 'Change a. Add b.',
+        diagram: 'flowchart LR\n  a --> b',
+        chapters: chapters.map((paths, i) => ({ title: `Chapter ${i + 1}`, body: 'What and why.', files: paths.map(path => ({ path })) })),
+    };
+}
+
+test('write_guide posts the guide to the session of the worktree and answers its base, its chapters, the files placed and those left out', async () => {
+    const { dir, id } = await session([]);
+    write(dir, { 'b.txt': 'b\n', 'c.txt': 'c\n' });
+    const claude = await mod(dir);
+    const { base } = await api('GET', `/api/sessions/${id}/tree`);
+
+    const written = await claude.tool('write_guide', guide(['a.txt']));
+    const whole = await claude.tool('write_guide', guide(['a.txt', 'b.txt'], ['c.txt']));
+
+    const { guide: stored } = await api('GET', `/api/sessions/${id}`);
+    assert.deepEqual(written, { result: `Written on HEAD (${base.slice(0, 7)}). 1 chapter, 1 of 3 files. Not placed: b.txt, c.txt` });
+    assert.deepEqual(whole, { result: `Written on HEAD (${base.slice(0, 7)}). 2 chapters, 3 of 3 files.` });
+    assert.deepEqual(stored.chapters.map((chapter: any) => chapter.files.map((file: any) => file.path)), [['a.txt', 'b.txt'], ['c.txt']]);
+});
+
+test('a guide written wakes nobody: the next poll submits no prompt and spawns no fork', async () => {
+    const { dir } = await session([]);
+    const claude = await mod(dir);
+    await claude.poll();
+
+    await claude.tool('write_guide', guide(['a.txt']));
+    await claude.poll();
+    await claude.fire('turn.start', { text: 'work', turnId: 't1' });
+    await claude.tool('write_guide', guide(['a.txt']));
+    await claude.poll();
+
+    assert.deepEqual(claude.seen.submitted, []);
+    assert.deepEqual(claude.seen.spawned, []);
+});
+
+test('write_guide opens the session of a worktree that has none, and a new one after an Approve', async () => {
+    const dir = repo({ 'a.txt': 'a\n' });
+    write(dir, { 'a.txt': 'A\n' });
+    const claude = await mod(dir);
+
+    const first = await claude.tool('write_guide', guide(['a.txt']));
+    const opened = await api('GET', `/api/sessions?worktree=${encodeURIComponent(dir)}`);
+    await api('POST', `/api/sessions/${opened.id}/approve`, {});
+    const second = await claude.tool('write_guide', guide(['a.txt']));
+    const reopened = await api('GET', `/api/sessions?worktree=${encodeURIComponent(dir)}`);
+
+    assert.match(first.result, /^Written on HEAD/);
+    assert.equal(opened.guide.chapters.length, 1);
+    assert.match(second.result, /^Written on HEAD/);
+    assert.notEqual(reopened.id, opened.id);
+    assert.equal(reopened.guide.chapters.length, 1);
+});
+
+test('write_guide gives the 400 of the server as its deny, with the paths it names', async () => {
+    const { dir } = await session([]);
+    const claude = await mod(dir);
+
+    const refused = await claude.tool('write_guide', guide(['a.txt', 'nope.txt']));
+
+    assert.match(refused.deny, /not in the diff: nope\.txt/);
+});
+
+test('the description of write_guide asks for a reading order, every file once, one Mermaid diagram in its field, and only on request', async () => {
+    const claude = await mod(repo({ 'a.txt': 'a\n' }));
+
+    const { description, inputSchema } = claude.seen.tools.find(tool => tool.name === 'write_guide')!;
+
+    assert.match(description, /reading order/);
+    assert.match(description, /not a hunt for bugs/);
+    assert.match(description, /every file of the diff once/);
+    assert.match(description, /one Mermaid diagram/);
+    assert.match(description, /never ASCII/);
+    assert.match(description, /untracked/);
+    assert.match(description, /only when the user or a prompt of claude-reviews asks/);
+    assert.deepEqual(inputSchema.required, ['intent', 'diagram', 'chapters']);
+});
+
+test('/review-local guide, or PhpStorm with a guide chosen, shows the session in PhpStorm, then submits the guide prompt with the base of the session, without awaiting it', async () => {
+    const { dir, id } = await session([]);
+    const typed = await mod(dir, { launcher: '/opt/bin/phpstorm' });
+    const chosen = await mod(dir, { launcher: '/opt/bin/phpstorm', choice: 'PhpStorm, with a guide' });
+    const { base } = await api('GET', `/api/sessions/${id}/tree`);
+
+    for (const [claude, args] of [[typed, 'guide'], [chosen, '']] as const) {
+        // A prompt that never opens its turn: the command answers all the same.
+        claude.answer(new Promise(() => {}));
+        const command = await claude.fire('command.run', { command: 'review-local', args });
+
+        assert.match(command.text, /PhpStorm/);
+        assert.ok(claude.seen.run.some(argv => argv.includes('/opt/bin/phpstorm') && argv.includes(dir)), JSON.stringify(claude.seen.run));
+        assert.deepEqual(claude.seen.submitted, [guidePrompt(dir, base)]);
+    }
+    assert.ok((await api('GET', `/api/sessions/${id}`)).showRequestedAt);
+    assert.equal(guidePrompt(dir, base), `claude-reviews: write the guide of the review of the worktree ${dir} with write_guide: a reading order of its diff, \`git diff ${base}\` and the untracked files, not a hunt for bugs. `
+        + 'If you wrote this change in this conversation, write as its author: why, where to slow down, what you did not verify. '
+        + 'Otherwise write as its reader: read the description of its PR (gh pr view) and its commits (git log), order the diff by importance, and say where to slow down.');
+});
+
+test('/review-local guide without a PhpStorm launcher opens the browser, says so, and still submits the guide prompt', async () => {
+    const { dir, id } = await session([]);
+    const claude = await mod(dir);
+    const { base } = await api('GET', `/api/sessions/${id}/tree`);
+
+    const command = await claude.fire('command.run', { command: 'review-local', args: 'guide' });
+
+    assert.match(command.text, /PhpStorm launcher not found, opened in the browser/);
+    assert.ok(claude.seen.run.some(argv => argv.some(a => a.startsWith(`http://127.0.0.1:${port}/s/${id}#`))));
+    assert.deepEqual(claude.seen.submitted, [guidePrompt(dir, base)]);
+});
+
+test('/review-local phpstorm submits no prompt', async () => {
+    const { dir } = await session([]);
+    const claude = await mod(dir, { launcher: '/opt/bin/phpstorm' });
+
+    await claude.fire('command.run', { command: 'review-local', args: 'phpstorm' });
+
+    assert.deepEqual(claude.seen.submitted, []);
+});
+
+test('the guide prompt as the first prompt of a Claude session carries the threads waiting in its context', async () => {
+    const { dir, id } = await session(['One', 'Two']);
+    const claude = await mod(dir, { launcher: '/opt/bin/phpstorm' });
+    await claude.fire('command.run', { command: 'review-local', args: 'guide' });
+
+    const first = await claude.fire('prompt.submit', { text: claude.seen.submitted[0], wait: false, origin: { kind: 'plugin', name: 'local-reviews' } });
+
+    assert.deepEqual(first.text, guidePrompt(dir, (await api('GET', `/api/sessions/${id}/tree`)).base));
+    assert.deepEqual(first.context, [prompt(dir, 2)]);
 });
