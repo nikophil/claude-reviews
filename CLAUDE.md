@@ -35,7 +35,7 @@ Read `BRIEF.md`, `GLOSSARY.md` and `docs/adr/` before changing the code, and nam
 - `.github/workflows/claude-issues.yml`: an issue I open, a comment of mine on it, or a comment or a review of mine on a PR of the bot, runs `claude -p` on my Claude subscription (`CLAUDE_CODE_OAUTH_TOKEN`, from `claude setup-token`) with the prompt `claude-issues.prompt.md`, as the GitHub App of `CLAUDE_BOT_APP_ID` and `CLAUDE_BOT_PRIVATE_KEY`;
   on an issue, it asks its questions, only about the behaviour, or opens the PR of the issue, with screenshots and a bump of `plugin.json`, to merge by squash, the only merge method of main, which GitHub signs: the commits of the bot are not;
   on its PR, it does what I ask there: a change, a rebase, a new PR from this one.
-  It puts 👀 on my comment or my issue as soon as it starts, answers each of my messages with what it did, and its screenshots show the application (web UI, VS Code, PhpStorm), never a mock-up.
+  It puts 👀 on my comment or my issue as soon as it starts, answers each of my messages with what it did, and its screenshots show the application (web UI, VS Code, PhpStorm), never code, logs, test output or a mock-up.
   Once the CI of a PR of mine or of the bot is green, it reviews the PR, also when I comment `review` on it, and fixes the findings on its own PRs, for three reviews at most;
   when the CI of one of its PRs is red, it reruns a flaky job or fixes the code, twice at most, then explains the failure.
   `claude-pick.sh` turns the event into the work to do, and `claude-context.sh` writes the messages Claude reads.
