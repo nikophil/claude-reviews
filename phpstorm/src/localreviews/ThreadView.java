@@ -739,6 +739,7 @@ final class ThreadView extends JPanel implements Disposable {
      * A code block as wide as the message, its lines wrapped by `pre-wrap` at their spaces, else anywhere:
      * Swing lays a block out at least as wide as its longest word, and a long code line would widen the whole message past the card, cut on its right.
      */
+    // ponytail: only code blocks wrap; a paragraph still lays out as wide as its longest word, and a long URL or inline code span wider than the thread still cuts the message.
     private static final ExtendableHTMLViewFactory.Extension WRAPPED_CODE = (element, view) -> {
         if (view.getClass() != BlockView.class || !element.getName().equals("pre")) return null;
         return new BlockViewEx(element, View.Y_AXIS) {
