@@ -1,0 +1,115 @@
+name: Claude issues
+
+on:
+  issues:
+    types: [opened]
+  issue_comment:
+    types: [created]
+  workflow_dispatch:
+
+jobs:
+  pick:
+    # Only me, on my issues: any other actor gets a skipped job, no runner and no Claude quota.
+    if: github.actor == 'nikophil' && (github.event_name == 'workflow_dispatch' || (github.event.issue.user.login == 'nikophil' && !github.event.issue.pull_request))
+    runs-on: ubuntu-latest
+    permissions:
+      issues: read
+    outputs:
+      issues: ${{ steps.pick.outputs.issues }}
+    steps:
+      # Only for the name of the bot.
+      - uses: actions/create-github-app-token@v3
+        id: app
+        with:
+          app-id: ${{ vars.CLAUDE_BOT_APP_ID }}
+          private-key: ${{ secrets.CLAUDE_BOT_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-metadata: read
+      # The issue of the event, or, by hand, each open issue of mine whose last message, mine or the bot's, is mine.
+      - id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BOT: ${{ steps.app.outputs.app-slug }}[bot]
+          NUMBER: ${{ github.event.issue.number }}
+        run: |
+          if [ -n "$NUMBER" ]; then
+            echo "issues=[$NUMBER]" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          issues='[]'
+          for n in $(gh issue list --repo "$GITHUB_REPOSITORY" --state open --author nikophil --limit 100 --json number --jq '.[].number'); do
+            last=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$n/comments" --jq ".[] | select(.user.login == \"nikophil\" or .user.login == \"$BOT\") | .user.login" | tail -n 1)
+            if [ "${last:-nikophil}" = nikophil ]; then
+              issues=$(jq -c ". + [$n]" <<< "$issues")
+            fi
+          done
+          echo "issues=$issues" >> "$GITHUB_OUTPUT"
+
+  answer:
+    needs: pick
+    if: needs.pick.outputs.issues != '[]'
+    strategy:
+      # One Claude at a time on the subscription.
+      max-parallel: 1
+      fail-fast: false
+      matrix:
+        issue: ${{ fromJSON(needs.pick.outputs.issues) }}
+    concurrency:
+      group: claude-issue-${{ matrix.issue }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      # Its token has no workflows permission: GitHub refuses any commit of it under .github/workflows/, where the secrets would leak.
+      - uses: actions/create-github-app-token@v3
+        id: app
+        with:
+          app-id: ${{ vars.CLAUDE_BOT_APP_ID }}
+          private-key: ${{ secrets.CLAUDE_BOT_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-issues: write
+          permission-pull-requests: write
+      - uses: actions/checkout@v7
+        with:
+          token: ${{ steps.app.outputs.token }}
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 25
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm install -g @anthropic-ai/claude-code@2.1.325
+      # Claude only reads this file: the issue, my messages and the bot's, never another account's.
+      - name: The issue, my messages and the bot's
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          BOT: ${{ steps.app.outputs.app-slug }}[bot]
+          ISSUE: ${{ matrix.issue }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE" --jq '{number, title, body, author: .user.login}' > "$RUNNER_TEMP/issue.json"
+          gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$ISSUE/comments" \
+            | jq -s --arg bot "$BOT" '[.[][] | select(.user.login == "nikophil" or .user.login == $bot) | {author: .user.login, date: .created_at, body}]' \
+            > "$RUNNER_TEMP/messages.json"
+          jq -n --slurpfile issue "$RUNNER_TEMP/issue.json" --slurpfile messages "$RUNNER_TEMP/messages.json" \
+            '{issue: $issue[0], messages: $messages[0]}' > "$RUNNER_TEMP/context.json"
+          id=$(gh api "users/$BOT" --jq .id)
+          git config --global user.name "$BOT"
+          git config --global user.email "$id+$BOT@users.noreply.github.com"
+      - name: Run Claude Code
+        env:
+          # The subscription, never pay-per-use: an ANTHROPIC_API_KEY would take precedence.
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          ANTHROPIC_API_KEY: ''
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          BOT: ${{ steps.app.outputs.app-slug }}[bot]
+          ISSUE: ${{ matrix.issue }}
+          CONTEXT: ${{ runner.temp }}/context.json
+        run: |
+          claude --model "${{ vars.CLAUDE_MODEL || 'opus' }}" \
+            --dangerously-skip-permissions \
+            --disallowedTools WebFetch WebSearch \
+            -p "$(envsubst '$ISSUE $BOT $CONTEXT $GITHUB_REPOSITORY' < .github/workflows/claude-issues.prompt.md)"
