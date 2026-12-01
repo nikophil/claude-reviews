@@ -1446,6 +1446,8 @@ test('POST /guide refuses a malformed guide with 400', async () => {
         'chapter without body': { ...valid, chapters: [{ ...chapter, body: undefined }] },
         'chapter without files': { ...valid, chapters: [{ ...chapter, files: [] }] },
         'summary not a string': { ...valid, chapters: [{ ...chapter, files: [{ path: 'a.txt', summary: 1 }] }] },
+        'file null': { ...valid, chapters: [{ ...chapter, files: [null] }] },
+        'file a string': { ...valid, chapters: [{ ...chapter, files: ['a.txt'] }] },
         'path not canonical': { ...valid, chapters: [{ ...chapter, files: [{ path: './a.txt' }] }] },
     };
 
@@ -1453,6 +1455,7 @@ test('POST /guide refuses a malformed guide with 400', async () => {
         const refused = await api('POST', `/api/sessions/${id}/guide`, body);
         assert.equal(refused.status, 400, name);
         assert.ok(refused.body.error, name);
+        if (name.startsWith('file ')) assert.match(refused.body.error, /each file a path and an optional summary/, name);
     }
     assert.equal('guide' in (await api('GET', `/api/sessions/${id}`)).body, false);
 });
