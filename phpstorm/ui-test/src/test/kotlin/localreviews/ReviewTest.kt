@@ -11,6 +11,7 @@ import com.intellij.driver.sdk.getOpenProjects
 import com.intellij.driver.sdk.ui.remote.Component
 import com.intellij.driver.model.OnDispatcher
 import com.intellij.driver.sdk.invokeAction
+import com.intellij.driver.sdk.ui.components.UiComponent
 import com.intellij.driver.sdk.ui.components.common.IdeaFrameUI
 import com.intellij.driver.sdk.ui.components.common.codeEditor
 import com.intellij.driver.sdk.ui.components.common.editorTabs
@@ -86,6 +87,10 @@ class ReviewTest {
         // Not 7778 nor 7779, the ports of a real server and of Playwright.
         private const val PORT = "7780"
         private const val READONLY = "//div[@class='JBCheckBox' and @text='Answer without changing code']"
+        /** A guide as Claude writes it through write_guide: next.php, src/b.php and z.php left out. */
+        private const val GUIDE = """{ "intent": "Echo 4, and read the long files.", "diagram": "flowchart LR\n  c --> long", "chapters": [
+            { "title": "The long files", "body": "Read c.php before long.php.", "files": [{ "path": "src/c.php", "summary": "Sixty lines." }, { "path": "long.php" }] },
+            { "title": "The echo", "body": "a.php echoes 4.", "files": [{ "path": "a.php" }] } ] }"""
         private val repo: Path = Path.of(System.getProperty("repo"))
         private val http: HttpClient = HttpClient.newHttpClient()
         private lateinit var worktree: String
@@ -204,6 +209,35 @@ class ReviewTest {
                 driver.invokeAction("ActivateClaudeReviewsToolWindow", component = component)
             }
         }
+
+        /**
+         * Clicks `choice` in Group By: Driver reads the items of its popup cut short, "Dire...", hence their first letters.
+         * The popup does not open on a click within about 2 s of a change of the tool window, cause not found: clicked again until it does.
+         */
+        private fun groupBy(choice: String) {
+            val popup = "//div[@class='MyList']"
+            repeat(5) {
+                frame { x("//div[@class='ActionButton' and contains(@myaction, 'Group By')]").click() }
+                repeat(10) { if (driver.ui.xx(popup).list().isEmpty()) Thread.sleep(200) }
+                if (driver.ui.xx(popup).list().isNotEmpty()) return driver.ui.list(popup).clickItem(choice.take(4), fullMatch = false)
+            }
+            throw AssertionError("the popup of Group By opens")
+        }
+
+        /** Whether the component draws `text`, whatever the runs its words are drawn in. */
+        private fun UiComponent.draws(text: String) = getAllTexts().joinToString("") { it.text }.replace(" ", "").contains(text.replace(" ", ""))
+
+        /** Whether the line above a diff, from the guide, says `text`. */
+        private fun IdeaFrameUI.line(text: String) = xx("//div[@class='EditorNotificationPanel']").list().any { it.draws(text) }
+
+        /** Waits for `drawn`, which the poll of the tool window or the opening of a diff reaches, not at once. */
+        private fun IdeaFrameUI.awaitDrawn(what: String, drawn: IdeaFrameUI.() -> Boolean) {
+            repeat(50) { if (!drawn()) Thread.sleep(200) }
+            assert(drawn()) { "$what shows" }
+        }
+
+        /** Whether a component of `xpath` shows: a hidden one is still present. */
+        private fun IdeaFrameUI.showing(xpath: String) = xx(xpath).list().any { it.component.isShowing() }
 
         private fun IdeaFrameUI.editors() = xx("//div[@class='EditorComponentImpl']", JEditorUiComponent::class.java).list()
 
@@ -490,9 +524,8 @@ class ReviewTest {
                 waitOneText("src")
                 clickPath("src", "b.php", fullMatch = false)
             }
-            x("//div[@class='ActionButton' and contains(@myaction, 'Group By')]").click()
         }
-        driver.ui.list("//div[@class='MyList']").clickItem("Directory", fullMatch = false)
+        groupBy("Directory")
         frame {
             tree("//div[@class='Tree']").apply {
                 // At the top of the tree, followed by its directory.
@@ -807,6 +840,83 @@ class ReviewTest {
         // Narrower than its minimum, the pane lays its text out at that minimum, and cuts its right side.
         assert(minimum <= width) { "the message is laid out $minimum wide, in a pane $width wide" }
         assert(rows > 1) { "the code line on a single row" }
+    }
+
+    @Test
+    @Order(25)
+    fun `a guide switches Group By to Guide, its chapters in its order then the files it leaves out under Not in the guide, and the line of the guide names its base`() {
+        frame { x("//div[@class='JBLabel' and contains(@text, 'No guide')]").shouldBe(present) }
+        post("/api/sessions/${session()["id"].asString}/guide", GUIDE)
+        frame {
+            val tree = tree("//div[@class='Tree']")
+            tree.waitOneText("1. The long files")
+            val rows = listOf("1. The long files", "c.php", "long.php", "2. The echo", "a.php", "Not in the guide", "next.php", "b.php", "z.php")
+            assertEquals(rows, tree.getAllVerticallyOrderedUiText().flatten().map { it.text }.filter { it in rows })
+            x("//div[@class='JBLabel' and contains(@text, 'Guide written on Uncommitted changes')]").shouldBe(present)
+        }
+    }
+
+    @Test
+    @Order(26)
+    fun `the pane under the tree tells the chapter of the selection, or the intent under Not in the guide, and the diff of a file a line with its chapter and its sentence`() {
+        frame {
+            tree("//div[@class='Tree']").clickPath("1. The long files", "c.php", fullMatch = false)
+            awaitDrawn("the narration of the chapter") { draws("Read c.php before long.php.") }
+            awaitDrawn("the line above the diff of c.php") { line("Chapter 1 of 2 · The long files — Sixty lines.") }
+            tree("//div[@class='Tree']").clickPath("Not in the guide", "z.php", fullMatch = false)
+            awaitDrawn("the intent of the guide") { draws("Echo 4, and read the long files.") }
+            awaitDrawn("the line above the diff of z.php") { line("Not in the guide") }
+        }
+    }
+
+    @Test
+    @Order(27)
+    fun `Next Thread follows the chapters, c php before long php as the guide orders them`() {
+        frame {
+            tree("//div[@class='Tree']").clickPath("1. The long files", fullMatch = false)
+            repeat(50) { if (selected() != "1.") Thread.sleep(200) }
+            for (expected in listOf("#2", "#3")) {
+                keyboard { hotKey(KeyEvent.VK_ALT, KeyEvent.VK_SHIFT, KeyEvent.VK_PAGE_DOWN) }
+                repeat(50) { if (selected() != expected) Thread.sleep(200) }
+                assertEquals(expected, selected())
+            }
+        }
+    }
+
+    @Test
+    @Order(28)
+    fun `Mark Chapter Viewed marks the files of the chapter Viewed, and the chapter counts them`() {
+        frame { tree("//div[@class='Tree']").rightClickPath("1. The long files", fullMatch = false) }
+        driver.ui.x("//div[@class='ActionMenuItem' and @text='Mark Chapter Viewed']").click()
+        awaitSession("the files of the chapter are viewed") { it.getAsJsonObject("viewed")?.let { viewed -> viewed.has("src/c.php") && viewed.has("long.php") } == true }
+        frame { tree("//div[@class='Tree']").waitOneContainsText("2/2 viewed") }
+    }
+
+    @Test
+    @Order(29)
+    fun `the banner says the code changed since the guide, and Group By › Directory gives the old tree back, until a guide written again switches to Guide`() {
+        val banner = "//div[@class='JBLabel' and @text='The code changed since this guide was written']"
+        // A new file, rather than z.php, open in a diff since step 26.
+        Files.writeString(Path.of(worktree, "w.php"), "<?php\n")
+        frame {
+            repeat(50) { if (!showing(banner)) Thread.sleep(200) }
+            assert(showing(banner)) { "the banner shows" }
+        }
+        groupBy("Directory")
+        frame { tree("//div[@class='Tree']").waitOneText("src") }
+        post("/api/sessions/${session()["id"].asString}/guide", GUIDE)
+        frame {
+            tree("//div[@class='Tree']").waitOneText("1. The long files")
+            repeat(50) { if (showing(banner)) Thread.sleep(200) }
+            assert(!showing(banner)) { "the banner goes with the guide written again" }
+        }
+        // The Approve step expects the flat tree.
+        groupBy("None")
+        frame {
+            val tree = tree("//div[@class='Tree']")
+            repeat(50) { if (tree.getAllTexts().any { it.text == "Not in the guide" }) Thread.sleep(200) }
+            assert(tree.getAllTexts().none { it.text == "Not in the guide" }) { "the flat tree" }
+        }
     }
 
     @Test

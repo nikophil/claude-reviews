@@ -239,6 +239,45 @@ final class PlacementCheck {
             """), "the files under their directories, the directories first, a directory that holds only a directory merged with it");
         check(((ReviewToolWindow.Dir) ((DefaultMutableTreeNode) root.getFirstChild().getChildAt(0)).getUserObject()).path().equals("src/Mapping/Driver"), "a merged directory keeps the path of the deepest");
 
+        JsonObject guide = JsonParser.parseString("""
+            { "intent": "Echo 4.", "chapters": [
+              { "title": "The long files", "body": "Read c.php first.", "files": [{ "path": "src/c.php", "summary": "Sixty lines." }, { "path": "long.php" }] },
+              { "title": "Gone", "body": "On another base.", "files": [{ "path": "old.php" }] },
+              { "title": "The echo", "body": "a.php echoes 4.", "files": [{ "path": "a.php" }] }
+            ] }""").getAsJsonObject();
+        DefaultMutableTreeNode chapters = files("a.php", "long.php", "next.php", "src/c.php", "z.php");
+        Guide.group(chapters, guide);
+        check(tree(chapters, "").equals("""
+            The long files
+              c.php
+                #1
+              long.php
+                #1
+            The echo
+              a.php
+                #1
+            Not in the guide
+              next.php
+                #1
+              z.php
+                #1
+            """), "the chapters in the order of the guide, each file in the order of its chapter, a chapter without a file left out, then the files left out in their order");
+        check(((Guide.Chapter) ((DefaultMutableTreeNode) chapters.getChildAt(1)).getUserObject()).number() == 3, "a chapter keeps its number in the guide");
+        DefaultMutableTreeNode placed = files("a.php", "src/c.php");
+        Guide.group(placed, guide);
+        check(tree(placed, "").equals("""
+            The long files
+              c.php
+                #1
+            The echo
+              a.php
+                #1
+            """), "no Not in the guide when the guide places every file");
+        check("Chapter 1 of 3 · The long files — Sixty lines.".equals(Guide.line(guide, "src/c.php")), "the line above the diff, with the sentence of the file");
+        check("Chapter 1 of 3 · The long files".equals(Guide.line(guide, "long.php")), "the line above the diff of a file without a sentence");
+        check("Not in the guide".equals(Guide.line(guide, "z.php")), "the line above the diff of a file the guide leaves out");
+        check(Guide.line(null, "a.php") == null, "no line without a guide");
+
         check(Placement.newest(session) == 6, "the thread a write just opened has the largest id of the session");
         System.out.println("PlacementCheck: ok");
     }
@@ -248,10 +287,24 @@ final class PlacementCheck {
         for (TreeNode child : Collections.list(node.children())) {
             Object shown = ((DefaultMutableTreeNode) child).getUserObject();
             String path = shown instanceof JsonObject file ? file.get("path").getAsString() : null;
-            text.append(indent).append(shown instanceof ReviewToolWindow.Dir dir ? dir.name() : path != null ? path.substring(path.lastIndexOf('/') + 1) : shown).append('\n');
+            text.append(indent).append(shown instanceof ReviewToolWindow.Dir dir ? dir.name() : shown instanceof Guide.Chapter chapter ? chapter.title()
+                : path != null ? path.substring(path.lastIndexOf('/') + 1) : shown).append('\n');
             text.append(tree(child, indent + "  "));
         }
         return text.toString();
+    }
+
+    /** A root with a node per file, in this order, each with one thread. */
+    private static DefaultMutableTreeNode files(String... paths) {
+        DefaultMutableTreeNode root = new DefaultMutableTreeNode();
+        for (String path : paths) {
+            JsonObject changed = new JsonObject();
+            changed.addProperty("path", path);
+            DefaultMutableTreeNode node = new DefaultMutableTreeNode(changed);
+            node.add(new DefaultMutableTreeNode("#1"));
+            root.add(node);
+        }
+        return root;
     }
 
     private static List<Integer> ids(List<JsonObject> threads) {
