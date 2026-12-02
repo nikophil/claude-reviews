@@ -843,7 +843,7 @@ class ReviewTest {
     }
 
     @Test
-    @Order(25)
+    @Order(27)
     fun `a guide switches Group By to Guide, its chapters in its order then the files it leaves out under Not in the guide, and the line of the guide names its base`() {
         frame { x("//div[@class='JBLabel' and contains(@text, 'No guide')]").shouldBe(present) }
         post("/api/sessions/${session()["id"].asString}/guide", GUIDE)
@@ -857,7 +857,7 @@ class ReviewTest {
     }
 
     @Test
-    @Order(26)
+    @Order(28)
     fun `the pane under the tree tells the chapter of the selection, or the intent under Not in the guide, and the diff of a file a line with its chapter and its sentence`() {
         frame {
             tree("//div[@class='Tree']").clickPath("1. The long files", "c.php", fullMatch = false)
@@ -870,7 +870,7 @@ class ReviewTest {
     }
 
     @Test
-    @Order(27)
+    @Order(29)
     fun `Next Thread follows the chapters, c php before long php as the guide orders them`() {
         frame {
             tree("//div[@class='Tree']").clickPath("1. The long files", fullMatch = false)
@@ -884,7 +884,7 @@ class ReviewTest {
     }
 
     @Test
-    @Order(28)
+    @Order(30)
     fun `Mark Chapter Viewed marks the files of the chapter Viewed, and the chapter counts them`() {
         frame { tree("//div[@class='Tree']").rightClickPath("1. The long files", fullMatch = false) }
         driver.ui.x("//div[@class='ActionMenuItem' and @text='Mark Chapter Viewed']").click()
@@ -893,7 +893,7 @@ class ReviewTest {
     }
 
     @Test
-    @Order(29)
+    @Order(31)
     fun `the banner says the code changed since the guide, and Group By › Directory gives the old tree back, until a guide written again switches to Guide`() {
         val banner = "//div[@class='JBLabel' and @text='The code changed since this guide was written']"
         Files.writeString(Path.of(worktree, "w.php"), "<?php\n")
