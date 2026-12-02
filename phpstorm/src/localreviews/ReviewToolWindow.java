@@ -156,7 +156,7 @@ public final class ReviewToolWindow implements ToolWindowFactory, DumbAware {
 
                 @Override
                 public boolean isSelected(AnActionEvent event) {
-                    return ReviewService.get(project).groupBy() == by;
+                    return panel.grouping() == by;
                 }
 
                 @Override
@@ -733,10 +733,10 @@ public final class ReviewToolWindow implements ToolWindowFactory, DumbAware {
             narrate();
         }
 
-        /** Group By, as Directory while Guide is chosen on a session without a guide. */
+        /** Group By as the tree shows it: on a session without a guide, Guide gives way to the choice made before it. */
         private ReviewService.GroupBy grouping() {
             ReviewService.GroupBy by = service.groupBy();
-            return by == ReviewService.GroupBy.GUIDE && Guide.of(state.session()) == null ? ReviewService.GroupBy.DIRECTORY : by;
+            return by == ReviewService.GroupBy.GUIDE && Guide.of(state.session()) == null ? service.beforeGuide() : by;
         }
 
         /** Under the tree, in Group By › Guide only: the chapter of the selection, its title in bold and its body, else the intent of the guide. */

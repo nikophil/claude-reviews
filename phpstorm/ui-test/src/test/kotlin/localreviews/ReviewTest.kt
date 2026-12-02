@@ -919,8 +919,8 @@ class ReviewTest {
     }
 
     @Test
-    // Last whatever steps come before it: the Approve closes the session they all use.
-    @Order(Int.MAX_VALUE)
+    // After every step but the last, whatever they are: the Approve closes the session they all use.
+    @Order(Int.MAX_VALUE - 1)
     fun `an Approve while the tree has the focus empties the tool window without an exception, closes the window of a thread, and leaves the diff read-only`() {
         // The window of the Resolved thread of step 21.
         frame { tree("//div[@class='Tree']").doubleClickPath("c.php", "Line +10", fullMatch = false) }
@@ -952,6 +952,24 @@ class ReviewTest {
             Thread.sleep(200)
         }
         assert("at localreviews." !in logged) { "an exception of the plugin after the Approve:\n$logged" }
+    }
+
+    @Test
+    @Order(Int.MAX_VALUE)
+    fun `a session without a guide lists its files as chosen before a guide switched Group By to Guide`() {
+        // The Group By step of the guide left the tree flat: a guide on a new session switches it to Guide.
+        post("/api/sessions/${post("/api/sessions", """{ "worktree": "$worktree" }""")["id"].asString}/guide", GUIDE)
+        frame { tree("//div[@class='Tree']").waitOneText("1. The long files") }
+        post("/api/sessions/${session()["id"].asString}/approve", "{}")
+        post("/api/sessions", """{ "worktree": "$worktree" }""")
+        frame {
+            val tree = tree("//div[@class='Tree']")
+            // Flat, each file followed by its directory, and no row of a directory.
+            fun flat() = tree.getAllTexts().any { it.text == "  src" }
+            repeat(75) { if (!flat()) Thread.sleep(200) }
+            assert(flat()) { "the files flat, each followed by its directory" }
+            assert(tree.getAllTexts().none { it.text == "src" }) { "the files under their directories" }
+        }
     }
 }
 

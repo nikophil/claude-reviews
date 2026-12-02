@@ -72,7 +72,7 @@ Read `BRIEF.md`, `GLOSSARY.md` and `docs/adr/` before changing the code, and nam
   resolves or reopens a thread from its context menu in the tree, opens an Outdated thread, or a Resolved one, in a window of its own, scrolled when long,
   groups its files under their directories, or lists them flat each followed by its directory (Group By › None or Directory, as in the Commit tool window),
   or under the chapters of the Guide (Group By › Guide), in its order, then "Not in the guide": a chapter counts "2/3 viewed" in the Diff view, and Mark Chapter Viewed, in its context menu, marks its files Viewed;
-  a guide whose `writtenAt` it has not read yet switches Group By to Guide, also after a restart of the IDE;
+  a guide whose `writtenAt` it has not read yet switches Group By to Guide, also after a restart of the IDE, and a session without a guide shows the Group By chosen before that switch, which the menu checks;
   in Group By › Guide, a pane under the tree shows the narration of the chapter of the selection, else the intent of the guide;
   the diff of a file shows its chapter and the sentence of the file in a line above it, whatever Group By, and a rewritten guide replaces the tab of the diff at the next opening of a file;
   under the counters, a line says on which base and when the guide was written, or that there is none, and warns when the displayed tree differs from the one of the guide;
