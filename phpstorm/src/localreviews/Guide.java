@@ -27,6 +27,7 @@ final class Guide {
     /**
      * Moves the file nodes under `root` under the Chapter nodes of `guide`, in its order, each file in the order of its chapter,
      * then under « Not in the guide » those no chapter places, in the order they had; a chapter without a file stays out, as « Not in the guide » when empty.
+     * A file out of the diff, which only its threads show, goes under « Not in the guide »: a chapter keeps only the files of the diff.
      */
     static void group(DefaultMutableTreeNode root, JsonObject guide) {
         Map<String, DefaultMutableTreeNode> files = new LinkedHashMap<>();
@@ -39,8 +40,9 @@ final class Guide {
             JsonObject chapter = chapters.get(i).getAsJsonObject();
             DefaultMutableTreeNode node = new DefaultMutableTreeNode(new Chapter(i + 1, chapter.get("title").getAsString(), chapter.get("body").getAsString()));
             for (JsonElement file : chapter.getAsJsonArray("files")) {
-                DefaultMutableTreeNode placed = files.remove(file.getAsJsonObject().get("path").getAsString());
-                if (placed != null) node.add(placed);
+                String path = file.getAsJsonObject().get("path").getAsString();
+                DefaultMutableTreeNode placed = files.get(path);
+                if (placed != null && !((JsonObject) placed.getUserObject()).get("status").getAsString().equals("unchanged")) node.add(files.remove(path));
             }
             if (node.getChildCount() > 0) root.add(node);
         }

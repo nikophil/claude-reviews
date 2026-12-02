@@ -273,6 +273,18 @@ final class PlacementCheck {
               a.php
                 #1
             """), "no Not in the guide when the guide places every file");
+        // On another base, c.php only shows for its thread.
+        DefaultMutableTreeNode unchanged = files("a.php", "src/c.php");
+        ((JsonObject) ((DefaultMutableTreeNode) unchanged.getChildAt(1)).getUserObject()).addProperty("status", "unchanged");
+        Guide.group(unchanged, guide);
+        check(tree(unchanged, "").equals("""
+            The echo
+              a.php
+                #1
+            Not in the guide
+              c.php
+                #1
+            """), "a chapter whose files are all out of the diff left out, a file of its threads under Not in the guide");
         check("Chapter 1 of 3 · The long files — Sixty lines.".equals(Guide.line(guide, "src/c.php")), "the line above the diff, with the sentence of the file");
         check("Chapter 1 of 3 · The long files".equals(Guide.line(guide, "long.php")), "the line above the diff of a file without a sentence");
         check("Not in the guide".equals(Guide.line(guide, "z.php")), "the line above the diff of a file the guide leaves out");
@@ -300,6 +312,7 @@ final class PlacementCheck {
         for (String path : paths) {
             JsonObject changed = new JsonObject();
             changed.addProperty("path", path);
+            changed.addProperty("status", "modified");
             DefaultMutableTreeNode node = new DefaultMutableTreeNode(changed);
             node.add(new DefaultMutableTreeNode("#1"));
             root.add(node);
