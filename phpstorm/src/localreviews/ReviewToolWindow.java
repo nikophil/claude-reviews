@@ -618,6 +618,8 @@ public final class ReviewToolWindow implements ToolWindowFactory, DumbAware {
                     shownKey = null;
                 }
                 emptyText.setText(changed.error() != null ? html(changed.error()) : closed ? "The review of this worktree is closed." : "No review of this worktree yet.");
+                // The guide goes with the review shown; a server that does not answer leaves it.
+                if (changed.error() == null) GuideTab.close(project);
                 start.setVisible(changed.error() == null);
                 if (empty.getParent() != this) {
                     removeAll();

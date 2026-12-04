@@ -986,6 +986,10 @@ class ReviewTest {
         post("/api/sessions/${session()["id"].asString}/approve", "{}")
         frame { x("//div[@class='JBLabel' and @text='The review of this worktree is closed.']").shouldBe(enabled) }
         driver.ui.x(window).shouldBe(notPresent)
+        // The tab of the guide, open since step 32, goes with the review.
+        fun guideOpen() = driver.withContext(OnDispatcher.EDT) { guideTabs().isNotEmpty() }
+        repeat(50) { if (guideOpen()) Thread.sleep(200) }
+        assert(!guideOpen()) { "the tab of the guide closed with the review" }
         frame {
             // The diff still shows the thread, without a field nor a button to write: the session takes no write.
             fun writable() = xx("$thread//div[@class='JButton']").list().any { it.component.isShowing() }
