@@ -761,7 +761,7 @@ public final class ReviewToolWindow implements ToolWindowFactory, DumbAware {
             stale.setVisible(guide != null && !guide.getAsJsonObject("on").get("tree").getAsString().equals(state.tree()));
             guideLine.setEnabled(guide != null);
             if (guide == null) {
-                guideLine.setText("No guide: /review-local guide asks Claude for one");
+                guideLine.setText("No guide: /guided-review asks Claude for one");
                 GuideTab.close(project);
                 return;
             }

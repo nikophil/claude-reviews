@@ -50,7 +50,7 @@ export function forkPrompt(worktree: string, waiting: number, readonly = 0): str
         + 'Do not go on with its task, and do not edit the files it is working on: when a thread asks for a change there, say so in the thread instead.');
 }
 
-/** The prompt of /review-local guide: Claude writes the guide as the author of the change, or as a reader of someone else's. */
+/** The prompt of /guided-review: Claude writes the guide as the author of the change, or as a reader of someone else's. */
 export function guidePrompt(worktree: string, base: string): string {
     return `claude-reviews: write the guide of the review of the worktree ${worktree} with write_guide: a reading order of its diff, \`git diff ${base}\` and the untracked files, not a hunt for bugs. `
         + 'If you wrote this change in this conversation, write as its author: why, where to slow down, what you did not verify. '

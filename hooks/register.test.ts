@@ -498,7 +498,7 @@ test('/review-local vscode asks the IDE to show the session, then runs code on t
     assert.match(command.text, /VS Code/);
 });
 
-test('/review-local asks between the IDEs it finds and the browser, PhpStorm with a guide only when it finds PhpStorm, and opens VS Code on VS Code', async () => {
+test('/review-local asks between the IDEs it finds and the browser, and opens VS Code on VS Code', async () => {
     const { dir } = await session([]);
     const both = await mod(dir, { launcher: '/opt/bin/phpstorm', code: '/usr/bin/code', choice: 'VS Code' });
     const code = await mod(dir, { code: '/usr/bin/code', choice: 'Browser' });
@@ -506,7 +506,7 @@ test('/review-local asks between the IDEs it finds and the browser, PhpStorm wit
     await both.fire('command.run', { command: 'review-local', args: '' });
     await code.fire('command.run', { command: 'review-local', args: '' });
 
-    assert.deepEqual(both.seen.options, [['PhpStorm', 'PhpStorm, with a guide', 'VS Code', 'Browser']]);
+    assert.deepEqual(both.seen.options, [['PhpStorm', 'VS Code', 'Browser']]);
     assert.ok(both.seen.run.some(argv => argv.includes('/usr/bin/code') && argv.includes(dir)));
     assert.deepEqual(code.seen.options, [['VS Code', 'Browser']]);
     assert.ok(!code.seen.run.some(argv => argv.includes('/usr/bin/code') && argv.includes(dir)));
@@ -1587,37 +1587,73 @@ test('the description of write_guide asks for a reading order, every file once, 
     assert.deepEqual(inputSchema.required, ['intent', 'diagram', 'chapters']);
 });
 
-test('/review-local guide, or PhpStorm with a guide chosen, shows the session in PhpStorm, then submits the guide prompt with the base of the session, without awaiting it', async () => {
+/** The number of times PhpStorm was launched on `dir`. */
+const storms = (claude: { seen: { run: string[][] } }, dir: string) => claude.seen.run.filter(argv => argv.includes('/opt/bin/phpstorm') && argv.includes(dir)).length;
+
+test('/guided-review submits the guide prompt with the base of the session, without awaiting it, and opens PhpStorm only once write_guide is accepted', async () => {
     const { dir, id } = await session([]);
-    const typed = await mod(dir, { launcher: '/opt/bin/phpstorm' });
-    const chosen = await mod(dir, { launcher: '/opt/bin/phpstorm', choice: 'PhpStorm, with a guide' });
+    const claude = await mod(dir, { launcher: '/opt/bin/phpstorm' });
     const { base } = await api('GET', `/api/sessions/${id}/tree`);
+    // A prompt that never opens its turn: the command answers all the same.
+    claude.answer(new Promise(() => {}));
 
-    for (const [claude, args] of [[typed, 'guide'], [chosen, '']] as const) {
-        // A prompt that never opens its turn: the command answers all the same.
-        claude.answer(new Promise(() => {}));
-        const command = await claude.fire('command.run', { command: 'review-local', args });
+    const command = await claude.fire('command.run', { command: 'guided-review', args: '' });
+    await claude.fire('prompt.submit', { text: claude.seen.submitted[0], origin: { kind: 'plugin', name: 'local-reviews' } });
+    const refused = await claude.tool('write_guide', guide(['nowhere.txt']));
 
-        assert.match(command.text, /PhpStorm/);
-        assert.ok(claude.seen.run.some(argv => argv.includes('/opt/bin/phpstorm') && argv.includes(dir)), JSON.stringify(claude.seen.run));
-        assert.deepEqual(claude.seen.submitted, [guidePrompt(dir, base)]);
-    }
+    assert.equal(command.text, 'claude-reviews: Claude writes the guide; PhpStorm opens once it is written');
+    assert.deepEqual(claude.seen.submitted, [guidePrompt(dir, base)]);
+    assert.ok(refused.deny);
+    assert.equal(storms(claude, dir), 0);
+    assert.equal((await api('GET', `/api/sessions/${id}`)).showRequestedAt, null);
+
+    await claude.tool('write_guide', guide(['a.txt']));
+    await claude.fire('turn.complete', { reason: 'answer', answer: 'Written.', turnId: 't1' });
+
+    assert.equal(storms(claude, dir), 1, JSON.stringify(claude.seen.run));
     assert.ok((await api('GET', `/api/sessions/${id}`)).showRequestedAt);
     assert.equal(guidePrompt(dir, base), `claude-reviews: write the guide of the review of the worktree ${dir} with write_guide: a reading order of its diff, \`git diff ${base}\` and the untracked files, not a hunt for bugs. `
         + 'If you wrote this change in this conversation, write as its author: why, where to slow down, what you did not verify. '
         + 'Otherwise write as its reader: read the description of its PR (gh pr view) and its commits (git log), order the diff by importance, and say where to slow down.');
 });
 
-test('/review-local guide without a PhpStorm launcher opens the browser, says so, and still submits the guide prompt', async () => {
-    const { dir, id } = await session([]);
+test('/guided-review opens PhpStorm at the end of the guide turn that wrote no guide, not at the end of the turn before it, and at once when its prompt is dropped', async () => {
+    const { dir } = await session([]);
+    const ended = await mod(dir, { launcher: '/opt/bin/phpstorm' });
+    const dropped = await mod(dir, { launcher: '/opt/bin/phpstorm' });
+
+    // Typed while Claude works: the turn under way ends before the guide prompt enters.
+    await ended.fire('command.run', { command: 'guided-review', args: '' });
+    await ended.fire('turn.complete', { reason: 'answer', answer: 'Done.', turnId: 't1' });
+    assert.equal(storms(ended, dir), 0);
+    await ended.fire('prompt.submit', { text: ended.seen.submitted[0], origin: { kind: 'plugin', name: 'local-reviews' } });
+    await ended.fire('turn.complete', { reason: 'interrupted', turnId: 't2' });
+
+    await dropped.fire('command.run', { command: 'guided-review', args: '' });
+    dropped.engine['prompt.submit'] = () => ({ drop: 'Esc' });
+    await dropped.fire('prompt.submit', { text: dropped.seen.submitted[0], origin: { kind: 'plugin', name: 'local-reviews' } });
+
+    assert.equal(storms(ended, dir), 1);
+    assert.equal(storms(dropped, dir), 1);
+});
+
+test('/guided-review without a PhpStorm launcher submits nothing and says that only PhpStorm shows the guide', async () => {
+    const { dir } = await session([]);
     const claude = await mod(dir);
-    const { base } = await api('GET', `/api/sessions/${id}/tree`);
 
-    const command = await claude.fire('command.run', { command: 'review-local', args: 'guide' });
+    const command = await claude.fire('command.run', { command: 'guided-review', args: '' });
 
-    assert.match(command.text, /PhpStorm launcher not found, opened in the browser/);
-    assert.ok(claude.seen.run.some(argv => argv.some(a => a.startsWith(`http://127.0.0.1:${port}/s/${id}#`))));
-    assert.deepEqual(claude.seen.submitted, [guidePrompt(dir, base)]);
+    assert.equal(command.text, 'claude-reviews: PhpStorm not found: only PhpStorm shows the guide');
+    assert.deepEqual(claude.seen.submitted, []);
+});
+
+test('a guide that /guided-review did not ask for opens nothing', async () => {
+    const { dir } = await session([]);
+    const claude = await mod(dir, { launcher: '/opt/bin/phpstorm' });
+
+    await claude.tool('write_guide', guide(['a.txt']));
+
+    assert.equal(storms(claude, dir), 0);
 });
 
 test('/review-local phpstorm submits no prompt', async () => {
@@ -1632,7 +1668,7 @@ test('/review-local phpstorm submits no prompt', async () => {
 test('the guide prompt as the first prompt of a Claude session carries the threads waiting in its context', async () => {
     const { dir, id } = await session(['One', 'Two']);
     const claude = await mod(dir, { launcher: '/opt/bin/phpstorm' });
-    await claude.fire('command.run', { command: 'review-local', args: 'guide' });
+    await claude.fire('command.run', { command: 'guided-review', args: '' });
 
     const first = await claude.fire('prompt.submit', { text: claude.seen.submitted[0], wait: false, origin: { kind: 'plugin', name: 'local-reviews' } });
 
