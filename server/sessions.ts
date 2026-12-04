@@ -257,14 +257,14 @@ export function openSession(path: unknown) {
     });
 }
 
-type Pull = { number: number; title: string; headRefName: string; baseRefName: string; isCrossRepository: boolean; headRepositoryOwner: { login: string } };
+type Pull = { headRefName: string; baseRefName: string; isCrossRepository: boolean; headRepositoryOwner: { login: string } };
 
 /** The open pull requests of the worktree's GitHub repository, by gh, kept 60 s; none when gh fails or takes over 2 s. */
 const pulls = new Map<string, { at: number; list: Promise<Pull[]> }>();
 function openPulls(worktree: string): Promise<Pull[]> {
     const kept = pulls.get(worktree);
     if (kept && Date.now() - kept.at < 60_000) return kept.list;
-    const list = new Promise<Pull[]>(resolve => execFile('gh', ['pr', 'list', '--state', 'open', '--limit', '100', '--json', 'number,title,headRefName,baseRefName,isCrossRepository,headRepositoryOwner'],
+    const list = new Promise<Pull[]>(resolve => execFile('gh', ['pr', 'list', '--state', 'open', '--limit', '100', '--json', 'headRefName,baseRefName,isCrossRepository,headRepositoryOwner'],
         { cwd: worktree, timeout: 2000 }, (error, stdout) => {
             try {
                 resolve(error ? [] : JSON.parse(stdout));
@@ -276,11 +276,11 @@ function openPulls(worktree: string): Promise<Pull[]> {
     return list;
 }
 
-type Base = { ref: string; name: string; disabled?: boolean; group?: string };
+type Base = { ref: string; name: string; disabled?: boolean };
 
 /**
- * The bases of the selector, in its order: Uncommitted changes, Since my last review, the default branch, the base branch,
- * then, each in a group, the open pull requests by their head on origin, the local branches and the remote ones, from the nearest merge-base.
+ * The bases of the selector, in its order: Uncommitted changes, Since my last review, the default branch and the base branch,
+ * then the branch of the session's base when none of them is it.
  * The base branch is the base of the branch's pull request, else the nearest local branch, none on the default branch;
  * a pull request from a fork is the branch's when a remote of the fork's owner has the branch.
  */
@@ -312,20 +312,10 @@ export async function bases(session: Session): Promise<Base[]> {
         // A branch that holds HEAD and commits of its own comes after it, as the next branch of a stack: never its base.
         : branch === defaultName ? undefined : refs.find(found => !found.remote && !(found.behind === 0 && found.ahead > 0))?.ref;
     const baseName = mine ? mine.baseRefName : baseRef && name(baseRef);
-    const listed = new Set([origin]);
     if (origin) list.push({ ref: 'origin/HEAD', name: `${defaultName} (${baseName === defaultName ? 'default and base branch' : 'default branch'})` });
-    if (baseRef && baseName !== defaultName) {
-        list.push({ ref: baseRef, name: `${baseName} (base branch)` });
-        listed.add(baseRef);
-    }
-    for (const pr of prs) {
-        const ref = `refs/remotes/origin/${pr.headRefName}`;
-        if (pr.isCrossRepository || pr === mine || !has(ref) || listed.has(ref)) continue;
-        list.push({ ref, name: `#${pr.number} ${pr.title}`, group: 'Pull requests' });
-        listed.add(ref);
-    }
-    // ponytail: every remote branch is listed, hundreds on a big repository; the clients search by typing.
-    for (const { ref, remote } of refs) if (!listed.has(ref)) list.push({ ref, name: name(ref), group: remote ? 'Remote branches' : 'Local branches' });
+    if (baseRef && baseName !== defaultName) list.push({ ref: baseRef, name: `${baseName} (base branch)` });
+    // A branch chosen before, which the base branch no longer names, stays on show while the diff is against it.
+    if (session.base?.startsWith('refs/') && has(session.base) && !list.some(base => base.ref === session.base)) list.push({ ref: session.base, name: name(session.base) });
     return list;
 }
 

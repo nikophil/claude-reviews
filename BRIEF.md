@@ -77,8 +77,6 @@ Structural decisions: [docs/adr/](docs/adr/).
   - **Since my last review**: the Snapshot of the last Send, which replaces the "per-turn views"; grayed out before the first Send;
   - **the default branch** (origin/HEAD): from the merge-base;
   - **the base branch**: the base of the branch's PR, otherwise the closest local branch;
-  - **an open PR**, by its branch on origin, to review from the PR the branch stacks on;
-  - **the other branches**, local then remote, sorted by distance to the merge-base, the parent branch of a PR stack first.
 - Each session keeps the last chosen base.
 
 ## Thread model

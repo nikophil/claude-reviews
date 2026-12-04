@@ -590,7 +590,7 @@ test('a server of the same version is used as it is', async () => {
 });
 
 test('a server of a newer version is used as it is, so that two mods never shut each other\'s server down', async () => {
-    const other = await impostor((_, res) => res.end(JSON.stringify({ app: 'claude-reviews', version: '0.10.0' })));
+    const other = await impostor((_, res) => res.end(JSON.stringify({ app: 'claude-reviews', version: '99.0.0' })));
 
     const claude = await mod(repo({ 'a.txt': 'a\n' }), { serverPort: other.port });
     await new Promise(resolve => setTimeout(resolve, 100));
@@ -1021,7 +1021,7 @@ test('a server error reaches the tools as its message', async () => {
 });
 
 test('a 200 without threads reads as no answer: neither the poll nor the end of a turn fails, and the tools say the server does not answer', async () => {
-    const other = await impostor((path, res) => res.end(path === '/api/health' ? JSON.stringify({ app: 'claude-reviews', version: '0.10.0' }) : '{}'));
+    const other = await impostor((path, res) => res.end(path === '/api/health' ? JSON.stringify({ app: 'claude-reviews', version: '99.0.0' }) : '{}'));
     const claude = await mod(repo({ 'a.txt': 'a\n' }), { serverPort: other.port });
 
     await claude.poll();

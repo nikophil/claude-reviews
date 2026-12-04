@@ -127,22 +127,16 @@ test('the file after the one I mark Viewed is the next one of the tree not Viewe
     assert.equal(review.nextNotViewed(files, session, 'gone.md'), undefined, 'a file no longer in the diff');
 });
 
-test('the bases come with a separator before each group, the one greyed until a Send says so, the chosen one marked', () => {
+test('the bases come greyed until a Send says so, the chosen one marked', () => {
     const bases = [
         { ref: 'HEAD', name: 'Uncommitted changes' },
         { ref: 'last-review', name: 'Since my last review', disabled: true },
-        { ref: 'refs/heads/a', name: 'a', group: 'Local branches' },
-        { ref: 'refs/heads/b', name: 'b', group: 'Local branches' },
-        { ref: 'refs/remotes/origin/c', name: 'origin/c', group: 'Remote branches' },
+        { ref: 'refs/heads/a', name: 'a (base branch)' },
     ];
     assert.deepEqual(review.baseItems(bases, 'refs/heads/a'), [
         { label: 'Uncommitted changes', ref: 'HEAD', disabled: false, picked: false },
         { label: 'Since my last review', description: 'after a Send', ref: 'last-review', disabled: true, picked: false },
-        { separator: 'Local branches' },
-        { label: 'a', description: 'current', ref: 'refs/heads/a', disabled: false, picked: true },
-        { label: 'b', ref: 'refs/heads/b', disabled: false, picked: false },
-        { separator: 'Remote branches' },
-        { label: 'origin/c', ref: 'refs/remotes/origin/c', disabled: false, picked: false },
+        { label: 'a (base branch)', description: 'current', ref: 'refs/heads/a', disabled: false, picked: true },
     ]);
 });
 

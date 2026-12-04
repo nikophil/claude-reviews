@@ -211,8 +211,7 @@ async function approve() {
 async function chooseBase() {
     const session = state.session;
     if (!session) return;
-    const items = review.baseItems(await call(`/api/sessions/${session.id}/bases`), state.ref)
-        .map(item => item.separator ? { label: item.separator, kind: vscode.QuickPickItemKind.Separator } : item);
+    const items = review.baseItems(await call(`/api/sessions/${session.id}/bases`), state.ref);
     const chosen = /** @type {any} */ (await vscode.window.showQuickPick(items, { title: 'Base', placeHolder: 'Compare the working tree with' }));
     if (!chosen || chosen.ref === state.ref) return;
     if (chosen.disabled) {

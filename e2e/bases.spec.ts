@@ -40,7 +40,7 @@ test('the base chosen stays selected after a reload', async ({ page }) => {
     await expect(base(page)).toHaveValue('refs/heads/other');
 });
 
-test('the selector names the default and base branches, then groups the other branches', async ({ page }) => {
+test('the selector names the default and base branches, and offers no other branch', async ({ page }) => {
     const dir = changed();
     git(dir, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
     git(dir, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main');
@@ -51,7 +51,7 @@ test('the selector names the default and base branches, then groups the other br
 
     await expect(base(page).locator('option[value="origin/HEAD"]')).toHaveText('main (default branch)');
     await expect(base(page).locator('option[value="refs/heads/alpha"]')).toHaveText(/\(base branch\)/);
-    await expect(base(page).locator('optgroup[label="Local branches"] option')).toHaveCount(1);
+    await expect(base(page).locator('option')).toHaveCount(4);
 });
 
 test('a change of the worktree shows the banner without touching the diff, and Refresh loads it, keeping my draft', async ({ page }) => {

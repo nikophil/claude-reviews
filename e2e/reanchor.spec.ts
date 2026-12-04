@@ -87,7 +87,9 @@ test('a thread that Claude opens on code not loaded yet is Outdated until the Re
 
 test('a thread on the old side follows its line to a base where it moved, and is Outdated on a base without it', async ({ page, request }) => {
     const dir = repo({ 'a.txt': 'one\nthree\nfour\n' });
-    git(dir, 'branch', 'gone');
+    // The default branch, where the line is gone: only the default and the base branches are offered.
+    git(dir, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+    git(dir, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main');
     write(dir, { 'a.txt': 'zero\none\ntwo\nthree\nfour\n' });
     git(dir, 'commit', '-q', '-am', 'zero and two');
     git(dir, 'branch', 'moved');
@@ -104,6 +106,6 @@ test('a thread on the old side follows its line to a base where it moved, and is
     await expect(above(page).locator('.diff-num').nth(0)).toHaveText('3');
     await expect(above(page).locator('.diff-code')).toHaveText('two');
 
-    await base.selectOption('refs/heads/gone');
+    await base.selectOption('origin/HEAD');
     await expect(page.locator('.thread')).toContainText('Outdated');
 });
