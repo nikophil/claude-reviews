@@ -41,6 +41,7 @@ import com.intellij.openapi.wm.ToolWindowManager;
 import com.intellij.ui.ClientProperty;
 import com.intellij.ui.OnePixelSplitter;
 import com.intellij.openapi.util.Disposer;
+import com.intellij.ui.components.ActionLink;
 import com.intellij.ui.components.JBHtmlPane;
 import com.intellij.util.text.DateFormatUtil;
 import com.intellij.ui.ColoredTreeCellRenderer;
@@ -80,6 +81,7 @@ import java.awt.FlowLayout;
 import java.awt.GridLayout;
 import java.awt.Rectangle;
 import java.awt.datatransfer.StringSelection;
+import java.awt.event.ActionListener;
 import java.awt.event.MouseAdapter;
 import java.awt.event.KeyAdapter;
 import java.awt.event.KeyEvent;
@@ -322,8 +324,8 @@ public final class ReviewToolWindow implements ToolWindowFactory, DumbAware {
         /** How to start a Claude session, or the warning that the Claude session waits for my answer; empty otherwise. */
         private final JPanel notice = new JPanel(new BorderLayout());
         private final JBLabel blocked = new JBLabel("<html>" + BLOCKED + "</html>", AllIcons.General.Warning, SwingConstants.LEFT);
-        /** The state of the guide, under the counters, and the warning that the code changed since it was written. */
-        private final JBLabel guideLine = new JBLabel();
+        /** The state of the guide, under the counters, a link to the Guide tab when there is one, and the warning that the code changed since it was written. */
+        private final ActionLink guideLine = new ActionLink("", (ActionListener) e -> openGuide());
         private final JBLabel stale = new JBLabel("The code changed since this guide was written", AllIcons.General.Warning, SwingConstants.LEFT);
         private final Tree tree = new Tree(new DefaultTreeModel(new DefaultMutableTreeNode()));
         // Made once: a new one at each change of the state would scroll back to the top, and take the focus from the tree.
@@ -420,7 +422,8 @@ public final class ReviewToolWindow implements ToolWindowFactory, DumbAware {
             header.add(toggles);
             header.add(buttons);
             header.add(summary);
-            guideLine.setForeground(JBColor.GRAY);
+            // Plain grey text without a guide, rather than hidden.
+            guideLine.setAutoHideOnDisable(false);
             header.add(guideLine);
             header.add(stale);
             notice.setOpaque(false);
@@ -760,8 +763,10 @@ public final class ReviewToolWindow implements ToolWindowFactory, DumbAware {
         private void showGuide() {
             JsonObject guide = Guide.of(state.session());
             stale.setVisible(guide != null && !guide.getAsJsonObject("on").get("tree").getAsString().equals(state.tree()));
+            guideLine.setEnabled(guide != null);
             if (guide == null) {
                 guideLine.setText("No guide: /review-local guide asks Claude for one");
+                GuideTab.close(project);
                 return;
             }
             JsonObject on = guide.getAsJsonObject("on");
@@ -771,6 +776,12 @@ public final class ReviewToolWindow implements ToolWindowFactory, DumbAware {
             }
             guideLine.setText("Guide written on " + name + " (" + on.get("base").getAsString().substring(0, 7) + ") · "
                 + DateFormatUtil.formatPrettyDateTime(Instant.parse(guide.get("writtenAt").getAsString()).toEpochMilli()));
+            GuideTab.update(project, Guide.markdown(guide, guideLine.getText()));
+        }
+
+        private void openGuide() {
+            JsonObject guide = Guide.of(state.session());
+            if (guide != null) GuideTab.open(project, Guide.markdown(guide, guideLine.getText()));
         }
 
         /** What a node of a directory or a file stays across rebuilds: its path; a chapter, its number, title and narration. */

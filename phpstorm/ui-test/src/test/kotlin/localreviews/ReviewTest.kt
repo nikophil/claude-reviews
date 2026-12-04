@@ -227,6 +227,18 @@ class ReviewTest {
         /** Whether the component draws `text`, whatever the runs its words are drawn in. */
         private fun UiComponent.draws(text: String) = getAllTexts().joinToString("") { it.text }.replace(" ", "").contains(text.replace(" ", ""))
 
+        /** The open tabs of the guide, `Guide.md`, of the single project; on the EDT. */
+        private fun guideTabs() = driver.utility(FileEditorManager::class).getInstance(driver.getOpenProjects().single()).getOpenFiles().filter { it.getName() == "Guide.md" }
+
+        private fun documents() = driver.utility(FileDocumentManager::class).getInstance()
+
+        /** Waits for the text of the tab of the guide to meet `condition`. */
+        private fun awaitGuideTab(what: String, condition: (String) -> Boolean) {
+            fun text() = driver.withContext(OnDispatcher.EDT) { guideTabs().singleOrNull()?.let { documents().getDocument(it)?.getText() } }
+            repeat(50) { if (text()?.let(condition) != true) Thread.sleep(200) }
+            assert(text()?.let(condition) == true) { "$what; the tab: ${text()}" }
+        }
+
         /** Whether the line above a diff, from the guide, says `text`. */
         private fun IdeaFrameUI.line(text: String) = xx("//div[@class='EditorNotificationPanel']").list().any { it.draws(text) }
 
@@ -759,6 +771,29 @@ class ReviewTest {
         }
     }
 
+    @Remote("com.intellij.openapi.fileEditor.FileEditorManager")
+    interface FileEditorManager {
+        fun getInstance(project: Project): FileEditorManager
+        fun getOpenFiles(): Array<VirtualFile>
+    }
+
+    @Remote("com.intellij.openapi.vfs.VirtualFile")
+    interface VirtualFile {
+        fun getName(): String
+    }
+
+    @Remote("com.intellij.openapi.fileEditor.FileDocumentManager")
+    interface FileDocumentManager {
+        fun getInstance(): FileDocumentManager
+        fun getDocument(file: VirtualFile): Document?
+    }
+
+    @Remote("com.intellij.openapi.editor.Document")
+    interface Document {
+        fun getText(): String
+        fun isWritable(): Boolean
+    }
+
     @Remote("com.intellij.ide.impl.ProjectUtil")
     interface ProjectUtil {
         fun openOrImport(path: String, projectToClose: Project?, forceOpenInNewFrame: Boolean): Project?
@@ -845,14 +880,15 @@ class ReviewTest {
     @Test
     @Order(27)
     fun `a guide switches Group By to Guide, its chapters in its order then the files it leaves out under Not in the guide, and the line of the guide names its base`() {
-        frame { x("//div[@class='JBLabel' and contains(@text, 'No guide')]").shouldBe(present) }
+        // Plain text without a guide.
+        frame { x("//div[@class='ActionLink' and contains(@text, 'No guide')]").shouldBe(notEnabled) }
         post("/api/sessions/${session()["id"].asString}/guide", GUIDE)
         frame {
             val tree = tree("//div[@class='Tree']")
             tree.waitOneText("1. The long files")
             val rows = listOf("1. The long files", "c.php", "long.php", "2. The echo", "a.php", "Not in the guide", "next.php", "b.php", "z.php")
             assertEquals(rows, tree.getAllVerticallyOrderedUiText().flatten().map { it.text }.filter { it in rows })
-            x("//div[@class='JBLabel' and contains(@text, 'Guide written on Uncommitted changes')]").shouldBe(present)
+            x("//div[@class='ActionLink' and contains(@text, 'Guide written on Uncommitted changes')]").shouldBe(enabled)
         }
     }
 
@@ -919,6 +955,22 @@ class ReviewTest {
     }
 
     @Test
+    @Order(32)
+    fun `the line of the guide opens the guide in a tab of its own, read-only, whose text a guide written again replaces`() {
+        val link = "//div[@class='ActionLink' and contains(@text, 'Guide written on')]"
+        frame { x(link).click() }
+        // Its preview stays empty without JCEF in the image of the tests: the text of its document says what it shows.
+        awaitGuideTab("the guide in its tab") { "Echo 4, and read the long files." in it && "## 1. The long files" in it }
+        assert(driver.withContext(OnDispatcher.EDT) { guideTabs().none { documents().getDocument(it)?.isWritable() == true } }) { "the tab of the guide read-only" }
+        post("/api/sessions/${session()["id"].asString}/guide", GUIDE.replace("Echo 4, and read", "Echo 5, and read"))
+        awaitGuideTab("the guide written again") { "Echo 5, and read the long files." in it }
+        frame { x(link).click() }
+        assertEquals(1, driver.withContext(OnDispatcher.EDT) { guideTabs().size }, "one tab of the guide, which the line selects again")
+        // The Approve step expects the flat tree, which the guide written again switched to Guide.
+        groupBy("None")
+    }
+
+    @Test
     // After every step but the last, whatever they are: the Approve closes the session they all use.
     @Order(Int.MAX_VALUE - 1)
     fun `an Approve while the tree has the focus empties the tool window without an exception, closes the window of a thread, and leaves the diff read-only`() {
@@ -969,6 +1021,10 @@ class ReviewTest {
             repeat(75) { if (!flat()) Thread.sleep(200) }
             assert(flat()) { "the files flat, each followed by its directory" }
             assert(tree.getAllTexts().none { it.text == "src" }) { "the files under their directories" }
+            // The tab of the guide goes with the guide.
+            fun open() = driver.withContext(OnDispatcher.EDT) { guideTabs().isNotEmpty() }
+            repeat(50) { if (open()) Thread.sleep(200) }
+            assert(!open()) { "the tab of the guide closed" }
         }
     }
 }

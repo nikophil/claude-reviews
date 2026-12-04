@@ -290,6 +290,51 @@ final class PlacementCheck {
         check("Not in the guide".equals(Guide.line(guide, "z.php")), "the line above the diff of a file the guide leaves out");
         check(Guide.line(null, "a.php") == null, "no line without a guide");
 
+        JsonObject document = JsonParser.parseString("""
+            { "intent": "Echo 4.", "diagram": "flowchart LR\\n  c --> long", "chapters": [
+              { "title": "The long files", "body": "Read c.php first.", "files": [{ "path": "src/c.php", "summary": "Sixty lines." }, { "path": "long.php" }] },
+              { "title": "The echo", "body": "a.php echoes 4.", "files": [{ "path": "a.php" }] }
+            ] }""").getAsJsonObject();
+        check(Guide.markdown(document, "Guide written on main (3f2a9c1) · Today 10:05").equals("""
+            # Guide
+
+            Guide written on main (3f2a9c1) · Today 10:05
+
+            Echo 4.
+
+            ```mermaid
+            flowchart LR
+              c --> long
+            ```
+
+            ## 1. The long files
+
+            Read c.php first.
+
+            - `src/c.php` — Sixty lines.
+            - `long.php`
+
+            ## 2. The echo
+
+            a.php echoes 4.
+
+            - `a.php`
+            """), "the guide as one document: its line, the intent, the diagram, then each chapter with its files");
+        JsonObject html = JsonParser.parseString("""
+            { "intent": "Echo <b>4</b>.", "diagram": "flowchart LR", "chapters": [
+              { "title": "The <i>long</i> files", "body": "See ![the logo](https://example.com/a.png).", "files": [{ "path": "src/c.php", "summary": "<u>Sixty</u> lines." }] }
+            ] }""").getAsJsonObject();
+        String escaped = Guide.markdown(html, "");
+        check(!escaped.contains("<b>") && !escaped.contains("<i>") && !escaped.contains("<u>") && escaped.contains("&lt;b>4&lt;/b>"), "the raw HTML of the guide escaped, as in a message");
+        check(escaped.contains("See [the logo](https://example.com/a.png).") && !escaped.contains("!["), "an image of the guide a link, which loads nothing");
+        JsonObject fenced = JsonParser.parseString("""
+            { "intent": "I.", "diagram": "flowchart LR\\n```\\n<img src=x>", "chapters": [
+              { "title": "T", "body": "B.", "files": [{ "path": "a`b.php" }] }
+            ] }""").getAsJsonObject();
+        String kept = Guide.markdown(fenced, "");
+        check(kept.contains("\n````mermaid\nflowchart LR\n```\n<img src=x>\n````\n"), "a diagram that holds a fence stays in its block, closed by a longer one");
+        check(kept.contains("- `` a`b.php ``\n"), "a path that holds a backtick stays in its code span");
+
         check(Placement.newest(session) == 6, "the thread a write just opened has the largest id of the session");
         System.out.println("PlacementCheck: ok");
     }
