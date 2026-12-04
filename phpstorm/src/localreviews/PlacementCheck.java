@@ -324,7 +324,8 @@ final class PlacementCheck {
             { "intent": "Echo <b>4</b>.", "diagram": "flowchart LR", "chapters": [
               { "title": "The <i>long</i> files", "body": "See ![the logo](https://example.com/a.png).", "files": [{ "path": "src/c.php", "summary": "<u>Sixty</u> lines." }] }
             ] }""").getAsJsonObject();
-        String escaped = Guide.markdown(html, "");
+        String escaped = Guide.markdown(html, "Guide written on #12 Fix <img src=\"https://example.com/t.png\"> (3f2a9c1) · Today 10:05");
+        check(!escaped.contains("<img") && escaped.contains("#12 Fix &lt;img"), "the line of the guide escaped: a title of a PR names its base");
         check(!escaped.contains("<b>") && !escaped.contains("<i>") && !escaped.contains("<u>") && escaped.contains("&lt;b>4&lt;/b>"), "the raw HTML of the guide escaped, as in a message");
         check(escaped.contains("See [the logo](https://example.com/a.png).") && !escaped.contains("!["), "an image of the guide a link, which loads nothing");
         JsonObject fenced = JsonParser.parseString("""

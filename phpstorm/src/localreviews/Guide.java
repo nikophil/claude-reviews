@@ -61,7 +61,7 @@ final class Guide {
         // The diagram and the paths between fences longer than any run of backticks in them, which would close them early.
         String diagram = guide.get("diagram").getAsString();
         String fence = "`".repeat(Math.max(3, ticks(diagram) + 1));
-        StringBuilder text = new StringBuilder("# Guide\n\n").append(written).append("\n\n").append(prose(guide.get("intent").getAsString()))
+        StringBuilder text = new StringBuilder("# Guide\n\n").append(prose(written)).append("\n\n").append(prose(guide.get("intent").getAsString()))
             .append("\n\n").append(fence).append("mermaid\n").append(diagram).append('\n').append(fence).append('\n');
         JsonArray chapters = guide.getAsJsonArray("chapters");
         for (int i = 0; i < chapters.size(); i++) {
