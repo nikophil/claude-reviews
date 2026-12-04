@@ -130,16 +130,6 @@ const BADGES = {
 };
 
 /** The query that has the server place the threads in the displayed code, whitespace hidden as in the displayed diff. */
-/** The bases in runs of the same group, in their order: `[group, bases]`, the group undefined for the quick choices. */
-function grouped(bases) {
-    const runs = [];
-    for (const base of bases) {
-        if (runs.length === 0 || runs.at(-1)[0] !== base.group) runs.push([base.group, []]);
-        runs.at(-1)[1].push(base);
-    }
-    return runs;
-}
-
 const placedOn = shown => `?base=${shown.base}&tree=${shown.tree}${shown.hideWhitespace ? '&w=1' : ''}`;
 
 /** A preference of the browser, kept from page to page; `fallback` when the browser refuses its storage, or has none. */
@@ -495,12 +485,9 @@ function App() {
                         <span class="d-flex flex-items-center mr-3 f6 color-fg-muted">${progress(viewedCount, diff.files.length)}${viewedCount} / ${diff.files.length} viewed</span>`}
                     <select aria-label="Base" class=${`form-select mr-2${forward ? ' color-border-accent-emphasis color-bg-accent' : ''}`} disabled=${busy || review.readOnly}
                         value=${diff.ref} onChange=${event => choose(event.target.value)}>
-                        ${grouped(bases).map(([group, choices]) => {
-                            const options = choices.map(base => html`
-                                <option value=${base.ref} disabled=${base.disabled}
-                                    class=${forward && base.ref === 'last-review' ? 'text-bold' : ''}>${base.name}${forward && base.ref === 'last-review' ? ' (new changes)' : ''}</option>`);
-                            return group ? html`<optgroup label=${group}>${options}</optgroup>` : options;
-                        })}
+                        ${bases.map(base => html`
+                            <option value=${base.ref} disabled=${base.disabled}
+                                class=${forward && base.ref === 'last-review' ? 'text-bold' : ''}>${base.name}${forward && base.ref === 'last-review' ? ' (new changes)' : ''}</option>`)}
                     </select>
                     ${review.readOnly ? html`<span class="Label Label--done">${session.closedBecause ? 'Closed' : 'Approved'}</span>` : html`
                         <${SendReview} busy=${busy} onSend=${(body, readonly) => act('/send', { tree: diff.tree, body, readonly })} />

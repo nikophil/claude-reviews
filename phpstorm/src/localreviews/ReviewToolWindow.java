@@ -44,7 +44,6 @@ import com.intellij.ui.DoubleClickListener;
 import com.intellij.ui.JBColor;
 import com.intellij.ui.PopupHandler;
 import com.intellij.openapi.ui.popup.ListSeparator;
-import com.intellij.ui.ComboboxSpeedSearch;
 import com.intellij.ui.GroupedComboBoxRenderer;
 import com.intellij.ui.RowIcon;
 import com.intellij.ui.components.JBRadioButton;
@@ -60,7 +59,6 @@ import com.intellij.ui.treeStructure.Tree;
 import com.intellij.util.ui.JBUI;
 
 import javax.swing.ButtonGroup;
-import javax.swing.DefaultComboBoxModel;
 import javax.swing.Icon;
 import javax.swing.JButton;
 import javax.swing.JPanel;
@@ -332,7 +330,6 @@ public final class ReviewToolWindow implements ToolWindowFactory, DumbAware {
             this.project = project;
             this.service = ReviewService.get(project);
 
-            // The quick choices, then the pull requests, the local and the remote branches, each under its separator; typing searches them.
             bases.setRenderer(new GroupedComboBoxRenderer<JsonObject>(bases) {
                 @Override
                 public String getText(JsonObject base) {
@@ -341,13 +338,10 @@ public final class ReviewToolWindow implements ToolWindowFactory, DumbAware {
 
                 @Override
                 public ListSeparator separatorFor(JsonObject base) {
-                    String group = group(base);
-                    int index = ((DefaultComboBoxModel<JsonObject>) bases.getModel()).getIndexOf(base);
-                    return group != null && (index == 0 || !group.equals(group(bases.getItemAt(index - 1)))) ? new ListSeparator(group) : null;
+                    return null;
                 }
             });
-            ComboboxSpeedSearch.installSpeedSearch(bases, (JsonObject base) -> base.get("name").getAsString());
-            // A long title of a pull request widens the popup, not the tool window.
+            // A long name of a branch widens the popup, not the tool window.
             bases.setMinimumAndPreferredWidth(JBUI.scale(120));
             bases.addActionListener(e -> chooseBase());
             JPanel base = new JPanel(new BorderLayout(JBUI.scale(8), 0));
@@ -798,10 +792,6 @@ public final class ReviewToolWindow implements ToolWindowFactory, DumbAware {
         /** A file of the diff: a file that only threads name has nothing to view. */
         private static boolean checkable(JsonObject file) {
             return !file.get("status").getAsString().equals("unchanged");
-        }
-
-        private static String group(JsonObject base) {
-            return base.get("group") instanceof JsonPrimitive group ? group.getAsString() : null;
         }
 
         /** The threads of `path` the tool window shows, by line: Resolved ones only with « Show resolved ». */

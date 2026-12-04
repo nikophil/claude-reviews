@@ -164,21 +164,15 @@ function nextNotViewed(/** @type {File[]} */ files, /** @type {any} */ session, 
 }
 
 /**
- * The items of the base picker: a separator before each group, the base greyed until a Send told so, the chosen one marked.
- * @param {{ ref: string, name: string, disabled?: boolean, group?: string }[]} bases
+ * The items of the base picker: the base greyed until a Send told so, the chosen one marked.
+ * @param {{ ref: string, name: string, disabled?: boolean }[]} bases
  * @param {string | undefined} chosen
  */
 function baseItems(bases, chosen) {
-    /** @type {any[]} */
-    const items = [];
-    let group;
-    for (const base of bases) {
-        if (base.group && base.group !== group) items.push({ separator: base.group });
-        group = base.group;
+    return bases.map(base => {
         const description = base.disabled ? 'after a Send' : base.ref === chosen ? 'current' : undefined;
-        items.push({ label: base.name, ...(description && { description }), ref: base.ref, disabled: !!base.disabled, picked: base.ref === chosen });
-    }
-    return items;
+        return { label: base.name, ...(description && { description }), ref: base.ref, disabled: !!base.disabled, picked: base.ref === chosen };
+    });
 }
 
 /** The code an Outdated thread was opened on: its diff excerpt as unified diff, else the lines of its Anchor out of the diff. */
