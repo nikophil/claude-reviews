@@ -240,11 +240,13 @@ The server serves the UI and a JSON API, for the UI and the mod.
 - `write_guide({ intent, diagram, chapters })` writes the guide of the session the tools write to, opened as `open_thread` opens one, and answers its base, its number of chapters, the files placed among those of the diff, and the paths of the others;
   its description asks for a reading order, never a hunt for bugs, every file once, one Mermaid diagram, and a guide only when the user or a prompt of claude-reviews asks for it. Writing a guide wakes nobody.
 - `/review-local phpstorm`, `/review-local vscode` or `/review-local browser` opens the session in PhpStorm, VS Code or the browser;
-  `/review-local guide`, "PhpStorm, with a guide" among the choices, opens it in PhpStorm, then submits, never awaited, the prompt that asks Claude for the guide, which names the commit of the base: `/review-local phpstorm` leaves the guide as it is;
-  a guide prompt that an Esc drops is not submitted again, and as a first prompt it still carries the threads waiting, as a typed one does.
+  `/guided-review` submits, never awaited, the prompt that asks Claude for the guide, which names the commit of the base, then opens the session in PhpStorm once the guide is written:
+  at the first `write_guide` accepted, otherwise at the end of the turn of that prompt, whatever its end, or at once when the prompt is dropped or refused;
+  without a PhpStorm launcher, it says that only PhpStorm shows the guide and submits nothing; `/review-local phpstorm` leaves the guide as it is.
+  A guide prompt that an Esc drops is not submitted again, and as a first prompt it still carries the threads waiting, as a typed one does.
   Without an argument, it asks where through `$.ui.ask` among the IDEs whose launcher it finds (`phpstorm` from the `PATH`, otherwise the JetBrains Toolbox script; `code` from the `PATH`) and the browser, the browser without a question if it finds none;
   an IDE without a launcher opens the browser and says so. The launchers and the browser start from the root of the plugin, detached by `nohup`.
-- When the worktree the mod follows, moved only by the writes and the `cd` above, is not the one of `$.session.root()`, `/review-local` first asks through `$.ui.ask` which one to open, the latter first, before where:
+- When the worktree the mod follows, moved only by the writes and the `cd` above, is not the one of `$.session.root()`, `/review-local` and `/guided-review` first ask through `$.ui.ask` which one to open, the latter first, before where:
   the mod then follows the worktree chosen, so that the poll, the tools and the wake go there, and the answer holds until Claude moves the mod again; a dismissed question, or an answer under Other that names neither worktree, opens nothing.
 - In an SSH session (`SSH_CONNECTION`, `SSH_CLIENT` or `SSH_TTY`), it does not start a browser and only displays the URL:
   no browser runs on this machine, and the argv of the launcher would show the token to any account (`/proc/<pid>/cmdline`, `ps`).

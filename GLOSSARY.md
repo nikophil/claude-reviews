@@ -73,7 +73,8 @@ _Avoid_: front end, tool
 The reading order of a session's diff, which Claude writes on request: an intent, one diagram, and chapters; only the PhpStorm client shows it.
 A session has one, replaced at each writing, written on the session's base at that time; an approved or closed session keeps it.
 It never waits for Claude nor wakes it: a thread, or the review message, disputes it.
-_Avoid_: guided review (a Review is a Send or an Approve), tour, step
+A guided review is the `/guided-review` command: Claude writes the guide, then PhpStorm opens the session.
+_Avoid_: tour, step
 
 **Chapter**:
 A part of a guide: a title, its narration, and whole files of the diff, each file in one chapter only.
