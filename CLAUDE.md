@@ -5,7 +5,7 @@ Read `BRIEF.md`, `GLOSSARY.md` and `docs/adr/` before changing the code, and nam
 ## Prerequisites
 
 - Node 25 or later.
-- git 2.41 or later: the list of bases sorts the branches by `%(ahead-behind:HEAD)` of `git for-each-ref`.
+- git 2.41 or later: without a PR, the base branch is the closest local branch by `%(ahead-behind:HEAD)` of `git for-each-ref`.
 
 ## Commands
 
@@ -123,7 +123,7 @@ The server serves the UI and a JSON API, for the UI and the mod.
 | `GET /api/sessions/<id>/tree` | `{ ref, base, tree }` like `/diff`, without computing the diff: the poll of the UI compares it with the displayed diff. |
 | `GET /api/sessions/<id>/lines?path=<path>&tree=<id>&from=<n>&to=<m>` | `{ lines }`, the lines `from` to `to` of the file in the displayed tree, which the diff hides and "Expand" shows. |
 | `GET /api/sessions/<id>/file?object=<id>&path=<path>` | `{ text }`, the text of `path` in the commit or the tree `object` of the repository of the session: 404 without this file, 400 for an object that the repository does not have. |
-| `GET /api/sessions/<id>/bases` | The bases of the selector, in its order: `[{ ref, name, disabled?, group? }]`, `group` absent for the quick choices. |
+| `GET /api/sessions/<id>/bases` | The bases of the selector, in its order: `[{ ref, name, disabled? }]`. |
 | `POST /api/sessions/<id>/base` `{ base }` | Chooses the base of the session among the `ref`s of `/bases` that are not grayed out. |
 | `POST /api/sessions/<id>/threads` `{ author, path, side, start, end, body, base?, tree? }` | Opens a thread with its first message (`open_thread` for Claude). |
 | `POST /api/sessions/<id>/threads/<n>/messages` `{ author, body }` | Adds a message (`reply_to_thread` for Claude). |
@@ -159,12 +159,11 @@ The server serves the UI and a JSON API, for the UI and the mod.
 - `author` is `me` or `claude`: a message from `me` starts Pending, a message from `claude` is published immediately.
 - A Resolved thread refuses a message from `me` with 409 until its Unresolve; it accepts a message from `claude`, which does not reopen it.
 - A Send does not publish the Pending messages of a Resolved thread: they wait for its Unresolve.
-- The bases are `HEAD` (Uncommitted changes), `last-review` (Since my last review, the Snapshot of the last Send, grayed out before the first one), `origin/HEAD` ("main (default branch)"), the base branch ("<name> (base branch)"), then, each in its `group`: the open PRs (`Pull requests`), the local branches `refs/heads/<name>` except the one of the worktree (`Local branches`), and the remote branches `refs/remotes/<remote>/<name>` (`Remote branches`), from the closest to the merge-base to the farthest.
+- The bases are `HEAD` (Uncommitted changes), `last-review` (Since my last review, the Snapshot of the last Send, grayed out before the first one), `origin/HEAD` ("main (default branch)"), and the base branch ("<name> (base branch)"): no other branch can be chosen.
 - The base branch is the base of the PR of the branch of the worktree, on origin if it has it, otherwise the closest local branch other than one that holds HEAD and commits of its own (the next branch of a stack), none on the default branch; when it bears the name of the default branch, the two are one entry ("main (default and base branch)").
 - A PR from a fork is the branch's when a remote whose URL names the fork's owner (`/<login>/` or `:<login>/`) carries a branch of that name: another fork's PR, from a branch of the same name, does not count.
-- An open PR is chosen by its branch on origin, `refs/remotes/origin/<head>`: a PR from a fork, or whose branch is not fetched, is not offered; a ref already offered higher up is not repeated.
 - The PRs come from `gh pr list` in the worktree, kept 60 s; a `gh` that fails or takes more than 2 s gives none, and the base branch is then the closest local branch.
-- A branch, a PR and `origin/HEAD` compare from their merge-base with HEAD.
+- The base branch and `origin/HEAD` compare from their merge-base with HEAD.
 - The diff is kept in memory per pair (`base`, `tree`) and per `?w=1`: asking for it again without a change does not rerun `git diff`.
 - `side` is `old` or `new`, and `start` and `end` are the numbers of the first and of the last line of the range, on that side;
   0 and 0 for a thread on the whole file, whose Anchor has no lines, placed (`at` set to `{ start: 0, end: 0 }`) as long as the file exists on that side.
