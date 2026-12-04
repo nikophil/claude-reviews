@@ -276,11 +276,10 @@ function openPulls(worktree: string): Promise<Pull[]> {
     return list;
 }
 
-type Base = { ref: string; name: string; disabled?: boolean; group?: string };
+type Base = { ref: string; name: string; disabled?: boolean };
 
 /**
- * The bases of the selector, in its order: Uncommitted changes, Since my last review, the default branch, the base branch,
- * then, each in a group, the open pull requests by their head on origin, the local branches and the remote ones, from the nearest merge-base.
+ * The bases of the selector, in its order: Uncommitted changes, Since my last review, the default branch and the base branch.
  * The base branch is the base of the branch's pull request, else the nearest local branch, none on the default branch;
  * a pull request from a fork is the branch's when a remote of the fork's owner has the branch.
  */
@@ -312,20 +311,8 @@ export async function bases(session: Session): Promise<Base[]> {
         // A branch that holds HEAD and commits of its own comes after it, as the next branch of a stack: never its base.
         : branch === defaultName ? undefined : refs.find(found => !found.remote && !(found.behind === 0 && found.ahead > 0))?.ref;
     const baseName = mine ? mine.baseRefName : baseRef && name(baseRef);
-    const listed = new Set([origin]);
     if (origin) list.push({ ref: 'origin/HEAD', name: `${defaultName} (${baseName === defaultName ? 'default and base branch' : 'default branch'})` });
-    if (baseRef && baseName !== defaultName) {
-        list.push({ ref: baseRef, name: `${baseName} (base branch)` });
-        listed.add(baseRef);
-    }
-    for (const pr of prs) {
-        const ref = `refs/remotes/origin/${pr.headRefName}`;
-        if (pr.isCrossRepository || pr === mine || !has(ref) || listed.has(ref)) continue;
-        list.push({ ref, name: `#${pr.number} ${pr.title}`, group: 'Pull requests' });
-        listed.add(ref);
-    }
-    // ponytail: every remote branch is listed, hundreds on a big repository; the clients search by typing.
-    for (const { ref, remote } of refs) if (!listed.has(ref)) list.push({ ref, name: name(ref), group: remote ? 'Remote branches' : 'Local branches' });
+    if (baseRef && baseName !== defaultName) list.push({ ref: baseRef, name: `${baseName} (base branch)` });
     return list;
 }
 

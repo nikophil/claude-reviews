@@ -609,7 +609,7 @@ function branches(): string {
     return dir;
 }
 
-test('the bases are Uncommitted changes, Since my last review, the default branch, the base branch of the pull request of the branch, the open pull requests, then the local and remote branches from the nearest merge-base', async () => {
+test('the bases are Uncommitted changes, Since my last review, the default branch and the base branch of the pull request of the branch, and no other branch can be chosen', async () => {
     const dir = branches();
     const { restore } = fakeGh(dir, [
         { number: 5, title: 'Mine', headRefName: 'mine', baseRefName: 'mid', isCrossRepository: false },
@@ -629,13 +629,8 @@ test('the bases are Uncommitted changes, Since my last review, the default branc
             { ref: 'last-review', name: 'Since my last review', disabled: true },
             { ref: 'origin/HEAD', name: 'main (default branch)' },
             { ref: 'refs/remotes/origin/mid', name: 'mid (base branch)' },
-            { ref: 'refs/remotes/origin/feature', name: '#7 Add the feature', group: 'Pull requests' },
-            { ref: 'refs/heads/near', name: 'near', group: 'Local branches' },
-            { ref: 'refs/heads/mid', name: 'mid', group: 'Local branches' },
-            { ref: 'refs/heads/far', name: 'far', group: 'Local branches' },
-            { ref: 'refs/remotes/origin/other', name: 'origin/other', group: 'Remote branches' },
         ]);
-        assert.equal(chosen.body.base, 'refs/remotes/origin/feature');
+        assert.equal(chosen.status, 400);
     } finally {
         restore();
     }
@@ -654,10 +649,9 @@ test('the pull request of a branch pushed to a fork gives the base branch, not t
 
         const listed = (await api('GET', `/api/sessions/${id}/bases`)).body;
 
-        assert.deepEqual(listed.slice(2, 5), [
+        assert.deepEqual(listed.slice(2), [
             { ref: 'origin/HEAD', name: 'main (default branch)' },
             { ref: 'refs/remotes/origin/mid', name: 'mid (base branch)' },
-            { ref: 'refs/heads/near', name: 'near', group: 'Local branches' },
         ]);
     } finally {
         restore();
@@ -678,20 +672,12 @@ test('without gh, the base branch is the nearest local branch, is the default br
     const merged = (await api('GET', `/api/sessions/${same}/bases`)).body;
     const none = (await api('GET', `/api/sessions/${main}/bases`)).body;
 
-    assert.deepEqual(listed.slice(2, 5), [
+    assert.deepEqual(listed.slice(2), [
         { ref: 'origin/HEAD', name: 'main (default branch)' },
         { ref: 'refs/heads/near', name: 'near (base branch)' },
-        { ref: 'refs/heads/mid', name: 'mid', group: 'Local branches' },
     ]);
-    assert.ok(!listed.some((base: any) => base.group === 'Pull requests'));
-    assert.deepEqual(merged.slice(2, 4), [
-        { ref: 'origin/HEAD', name: 'main (default and base branch)' },
-        { ref: 'refs/heads/main', name: 'main', group: 'Local branches' },
-    ]);
-    assert.deepEqual(none.slice(2, 4), [
-        { ref: 'origin/HEAD', name: 'main (default branch)' },
-        { ref: 'refs/heads/near', name: 'near', group: 'Local branches' },
-    ]);
+    assert.deepEqual(merged.slice(2), [{ ref: 'origin/HEAD', name: 'main (default and base branch)' }]);
+    assert.deepEqual(none.slice(2), [{ ref: 'origin/HEAD', name: 'main (default branch)' }]);
 });
 
 test('the diff Since my last review shows only what changed after the Send', async () => {
@@ -1208,10 +1194,7 @@ test('a local branch that holds HEAD and commits of its own, as the next branch 
 
     const listed = (await api('GET', `/api/sessions/${id}/bases`)).body;
 
-    assert.deepEqual(listed.slice(2), [
-        { ref: 'refs/heads/parent', name: 'parent (base branch)' },
-        { ref: 'refs/heads/child', name: 'child', group: 'Local branches' },
-    ]);
+    assert.deepEqual(listed.slice(2), [{ ref: 'refs/heads/parent', name: 'parent (base branch)' }]);
 });
 
 test('Claude anchors and reanchors the old side on the base of the session, where a line deleted by a commit still is', async () => {
