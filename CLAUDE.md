@@ -70,7 +70,13 @@ Read `BRIEF.md`, `GLOSSARY.md` and `docs/adr/` before changing the code, and nam
   keeps the text typed in a thread or a draft across a change of base, a rediff and the Show threads and Show resolved toggles,
   replaces the tab of the previous diff by a diff of other files or against another base, and once the session is approved, its threads, Viewed and drafts take no write;
   resolves or reopens a thread from its context menu in the tree, opens an Outdated thread, or a Resolved one, in a window of its own, scrolled when long,
-  groups its files under their directories, or lists them flat each followed by its directory (Group By › Directory, as in the Commit tool window),
+  groups its files under their directories, or lists them flat each followed by its directory (Group By › None or Directory, as in the Commit tool window),
+  or under the chapters of the Guide (Group By › Guide), in its order, then "Not in the guide", where a file out of the diff that only its threads show goes too, and a chapter without a file of the diff is left out: a chapter counts "2/3 viewed" in the Diff view, and Mark Chapter Viewed, in its context menu, marks its files Viewed;
+  a guide whose `writtenAt` it has not read yet switches Group By to Guide, also after a restart of the IDE, and a session without a guide shows the Group By chosen before that switch, which the menu checks;
+  in Group By › Guide, a pane under the tree shows the narration of the chapter of the selection, else the intent of the guide;
+  the diff of a file shows its chapter and the sentence of the file in a line above it, whatever Group By, and a rewritten guide replaces the tab of the diff at the next opening of a file;
+  under the counters, a line says on which base and when the guide was written, or that there is none, and warns when the displayed tree differs from the one of the guide;
+  a click on that line opens the whole guide in a read-only editor tab, `Guide.md`, on the Markdown preview alone, whose text a new guide replaces and which an Approve, a closed review or a session without a guide closes;
   and offers Suggest Change, Comment on File and Copy Threads as Markdown, in the same format as the web UI;
   each thread not Resolved has its "Answer without changing code" checkbox, and the Send of the whole session asks for a review message and its own checkbox in a dialog; it only talks to the API, like any client ([ADR 0004](docs/adr/0004-clients-and-mod-separated-by-the-api.md)).
 - `phpstorm/ui-test/`: the UI tests of the plugin, in Kotlin, with JetBrains' Starter and Driver, under Gradle in Docker ([ADR 0005](docs/adr/0005-phpstorm-ui-tests-with-gradle-in-docker.md));

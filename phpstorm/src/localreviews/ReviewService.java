@@ -38,6 +38,8 @@ public final class ReviewService implements Disposable {
     private static final String RESOLVED_TOO = "localreviews.resolvedToo";
     private static final String DIFF_VIEW = "localreviews.diffView";
     private static final String GROUP_BY_DIRECTORY = "localreviews.groupByDirectory";
+    private static final String GROUP_BY = "localreviews.groupBy";
+    private static final String GROUP_BY_BEFORE_GUIDE = "localreviews.groupByBeforeGuide";
 
     /** What a poll read: no session yet (`session` null), or the session anchored on the diff it shows; `error` when the server did not answer. */
     record State(String error, String root, String ref, String base, String tree, JsonArray files, JsonObject session) {
@@ -131,13 +133,25 @@ public final class ReviewService implements Disposable {
         PropertiesComponent.getInstance(project).setValue(DIFF_VIEW, diff, false);
     }
 
-    /** « Group By › Directory » of the tool window: its files in the tree of their directories, else flat, each with its directory. */
-    boolean groupByDirectory() {
-        return PropertiesComponent.getInstance(project).getBoolean(GROUP_BY_DIRECTORY, true);
+    /** « Group By » of the tool window: its files flat, each with its directory, in the tree of their directories, or under the chapters of the guide. */
+    enum GroupBy { NONE, DIRECTORY, GUIDE }
+
+    /** From the setting of « Group By › Directory » until a choice is made. */
+    GroupBy groupBy() {
+        PropertiesComponent properties = PropertiesComponent.getInstance(project);
+        return GroupBy.valueOf(properties.getValue(GROUP_BY, properties.getBoolean(GROUP_BY_DIRECTORY, true) ? "DIRECTORY" : "NONE"));
     }
 
-    void groupByDirectory(boolean grouped) {
-        PropertiesComponent.getInstance(project).setValue(GROUP_BY_DIRECTORY, grouped, true);
+    void groupBy(GroupBy by) {
+        PropertiesComponent properties = PropertiesComponent.getInstance(project);
+        GroupBy before = groupBy();
+        if (by == GroupBy.GUIDE && before != GroupBy.GUIDE) properties.setValue(GROUP_BY_BEFORE_GUIDE, before.name());
+        properties.setValue(GROUP_BY, by.name());
+    }
+
+    /** The choice before Group By › Guide, which a session without a guide shows. */
+    GroupBy beforeGuide() {
+        return GroupBy.valueOf(PropertiesComponent.getInstance(project).getValue(GROUP_BY_BEFORE_GUIDE, GroupBy.DIRECTORY.name()));
     }
 
     /** The threads opened while « Show threads » is off, `session#id`, by a click on their pill, the tool window or Next Thread. */

@@ -39,6 +39,11 @@ import com.intellij.openapi.wm.ToolWindow;
 import com.intellij.openapi.wm.ToolWindowFactory;
 import com.intellij.openapi.wm.ToolWindowManager;
 import com.intellij.ui.ClientProperty;
+import com.intellij.ui.OnePixelSplitter;
+import com.intellij.openapi.util.Disposer;
+import com.intellij.ui.components.ActionLink;
+import com.intellij.ui.components.JBHtmlPane;
+import com.intellij.util.text.DateFormatUtil;
 import com.intellij.ui.ColoredTreeCellRenderer;
 import com.intellij.ui.DoubleClickListener;
 import com.intellij.ui.JBColor;
@@ -74,6 +79,7 @@ import java.awt.FlowLayout;
 import java.awt.GridLayout;
 import java.awt.Rectangle;
 import java.awt.datatransfer.StringSelection;
+import java.awt.event.ActionListener;
 import java.awt.event.MouseAdapter;
 import java.awt.event.KeyAdapter;
 import java.awt.event.KeyEvent;
@@ -132,25 +138,33 @@ public final class ReviewToolWindow implements ToolWindowFactory, DumbAware {
     public void createToolWindowContent(Project project, ToolWindow toolWindow) {
         Panel panel = new Panel(project, toolWindow);
         toolWindow.getContentManager().addContent(ContentFactory.getInstance().createContent(panel, "", false));
-        // As in the Commit tool window: its files in the tree of their directories, or flat.
+        // As in the Commit tool window: its files in the tree of their directories, or flat; or under the chapters of the guide. One choice at a time.
         DefaultActionGroup groupBy = DefaultActionGroup.createPopupGroup(() -> "Group By");
         groupBy.getTemplatePresentation().setIcon(AllIcons.Actions.GroupBy);
-        groupBy.add(new DumbAwareToggleAction("Directory") {
-            @Override
-            public ActionUpdateThread getActionUpdateThread() {
-                return ActionUpdateThread.EDT;
-            }
+        for (ReviewService.GroupBy by : ReviewService.GroupBy.values()) {
+            groupBy.add(new DumbAwareToggleAction(by.name().charAt(0) + by.name().substring(1).toLowerCase(java.util.Locale.ROOT)) {
+                @Override
+                public ActionUpdateThread getActionUpdateThread() {
+                    return ActionUpdateThread.EDT;
+                }
 
-            @Override
-            public boolean isSelected(AnActionEvent event) {
-                return ReviewService.get(project).groupByDirectory();
-            }
+                @Override
+                public void update(AnActionEvent event) {
+                    super.update(event);
+                    if (by == ReviewService.GroupBy.GUIDE) event.getPresentation().setEnabled(Guide.of(ReviewService.get(project).state().session()) != null);
+                }
 
-            @Override
-            public void setSelected(AnActionEvent event, boolean grouped) {
-                panel.groupByDirectory(grouped);
-            }
-        });
+                @Override
+                public boolean isSelected(AnActionEvent event) {
+                    return panel.grouping() == by;
+                }
+
+                @Override
+                public void setSelected(AnActionEvent event, boolean selected) {
+                    panel.groupBy(selected ? by : ReviewService.GroupBy.NONE);
+                }
+            });
+        }
         ActionManager actions = ActionManager.getInstance();
         toolWindow.setTitleActions(List.of(
             groupBy,
@@ -308,9 +322,19 @@ public final class ReviewToolWindow implements ToolWindowFactory, DumbAware {
         /** How to start a Claude session, or the warning that the Claude session waits for my answer; empty otherwise. */
         private final JPanel notice = new JPanel(new BorderLayout());
         private final JBLabel blocked = new JBLabel("<html>" + BLOCKED + "</html>", AllIcons.General.Warning, SwingConstants.LEFT);
+        /** The state of the guide, under the counters, a link to the Guide tab when there is one, and the warning that the code changed since it was written. */
+        private final ActionLink guideLine = new ActionLink("", (ActionListener) e -> openGuide());
+        private final JBLabel stale = new JBLabel("The code changed since this guide was written", AllIcons.General.Warning, SwingConstants.LEFT);
         private final Tree tree = new Tree(new DefaultTreeModel(new DefaultMutableTreeNode()));
         // Made once: a new one at each change of the state would scroll back to the top, and take the focus from the tree.
         private final JBScrollPane scroll = new JBScrollPane(tree);
+        /** Under the tree in Group By › Guide: the narration of the chapter of the selection, else the intent of the guide. */
+        private final JBHtmlPane narration = new JBHtmlPane();
+        private final JBScrollPane narrationScroll = new JBScrollPane(narration);
+        private final OnePixelSplitter split = new OnePixelSplitter(true, "localreviews.narration", 0.7f);
+        private transient String narrated;
+        /** The `writtenAt` of the last guide read: a new one switches Group By to Guide. */
+        private transient String guideSeen;
         private final JPanel header = new JPanel(new VerticalLayout(JBUI.scale(8)));
         private final JPanel empty = new JPanel(new VerticalLayout(JBUI.scale(8)));
         private final JBLabel emptyText = new JBLabel();
@@ -392,6 +416,10 @@ public final class ReviewToolWindow implements ToolWindowFactory, DumbAware {
             header.add(toggles);
             header.add(buttons);
             header.add(summary);
+            // Plain grey text without a guide, rather than hidden.
+            guideLine.setAutoHideOnDisable(false);
+            header.add(guideLine);
+            header.add(stale);
             notice.setOpaque(false);
             header.add(notice);
             header.setBorder(JBUI.Borders.empty(8));
@@ -402,15 +430,21 @@ public final class ReviewToolWindow implements ToolWindowFactory, DumbAware {
             empty.add(start);
             empty.setBorder(JBUI.Borders.empty(12));
 
+            narration.setEditable(false);
+            narration.setBorder(JBUI.Borders.empty(8));
+            Disposer.register(toolWindow.getDisposable(), narration);
+            split.setFirstComponent(scroll);
+
             tree.setRootVisible(false);
             tree.setCellRenderer(new Renderer());
-            // A double click opens a file or a thread, and only folds a directory.
+            // A double click opens a file or a thread, and only folds a directory or a chapter.
             tree.setToggleClickCount(0);
             new DoubleClickListener() {
                 @Override
                 protected boolean onDoubleClick(MouseEvent event) {
                     TreePath path = tree.getPathForLocation(event.getX(), event.getY());
-                    if (path != null && ((DefaultMutableTreeNode) path.getLastPathComponent()).getUserObject() instanceof Dir) {
+                    Object node = path == null ? null : ((DefaultMutableTreeNode) path.getLastPathComponent()).getUserObject();
+                    if (node instanceof Dir || node instanceof Guide.Chapter) {
                         if (tree.isExpanded(path)) tree.collapsePath(path);
                         else tree.expandPath(path);
                     } else if (checkbox(event) == null) {
@@ -478,6 +512,32 @@ public final class ReviewToolWindow implements ToolWindowFactory, DumbAware {
                         if (selectedFile() != null) toggleViewed(selectedFile());
                     }
                 },
+                new DumbAwareAction("Mark Chapter Viewed") {
+                    @Override
+                    public ActionUpdateThread getActionUpdateThread() {
+                        return ActionUpdateThread.EDT;
+                    }
+
+                    @Override
+                    public void update(AnActionEvent event) {
+                        DefaultMutableTreeNode node = (DefaultMutableTreeNode) tree.getLastSelectedPathComponent();
+                        event.getPresentation().setVisible(service.diffView() && node != null && node.getUserObject() instanceof Guide.Chapter chapter && chapter.number() > 0);
+                        event.getPresentation().setEnabled(state.session() != null && !Placement.approved(state.session()));
+                    }
+
+                    // The selection stays on the chapter: nothing opens.
+                    @Override
+                    public void actionPerformed(AnActionEvent event) {
+                        DefaultMutableTreeNode node = (DefaultMutableTreeNode) tree.getLastSelectedPathComponent();
+                        if (node == null) return;
+                        List<String> paths = new ArrayList<>();
+                        for (TreeNode child : Collections.list(node.children())) {
+                            if (((DefaultMutableTreeNode) child).getUserObject() instanceof JsonObject file && checkable(file)
+                                && !ReviewService.viewed(state.session(), file.get("path").getAsString())) paths.add(file.get("path").getAsString());
+                        }
+                        if (!paths.isEmpty()) WriteIntentReadAction.run(() -> ReviewDiffAction.markViewed(project, state.id(), paths, true, service::refresh));
+                    }
+                },
                 new DumbAwareAction("Comment on File") {
                     @Override
                     public ActionUpdateThread getActionUpdateThread() {
@@ -506,6 +566,7 @@ public final class ReviewToolWindow implements ToolWindowFactory, DumbAware {
             // A click, or the arrows, show the file or the thread selected, the focus kept in the tree; a double-click or Enter takes it there.
             // Bare Swing listeners: finding a file the VFS does not know yet, as one Claude just wrote, refreshes it under the write-intent lock.
             tree.addTreeSelectionListener(e -> {
+                narrate();
                 if (!rebuilding) WriteIntentReadAction.run(() -> openSelected(service.diffView(), false, false));
             });
 
@@ -551,6 +612,8 @@ public final class ReviewToolWindow implements ToolWindowFactory, DumbAware {
                     shownKey = null;
                 }
                 emptyText.setText(changed.error() != null ? html(changed.error()) : closed ? "The review of this worktree is closed." : "No review of this worktree yet.");
+                // The guide goes with the review shown; a server that does not answer leaves it.
+                if (changed.error() == null) GuideTab.close(project);
                 start.setVisible(changed.error() == null);
                 if (empty.getParent() != this) {
                     removeAll();
@@ -563,8 +626,16 @@ public final class ReviewToolWindow implements ToolWindowFactory, DumbAware {
             if (header.getParent() != this) {
                 removeAll();
                 add(header, BorderLayout.NORTH);
-                add(scroll, BorderLayout.CENTER);
+                add(split, BorderLayout.CENTER);
             }
+            // A guide not seen yet, however it was asked, shows its chapters.
+            JsonObject guide = Guide.of(changed.session());
+            if (guide != null && !guide.get("writtenAt").getAsString().equals(guideSeen)) {
+                guideSeen = guide.get("writtenAt").getAsString();
+                service.groupBy(ReviewService.GroupBy.GUIDE);
+                all = true;
+            }
+            showGuide();
 
             int[] counts = Placement.counts(changed.session(), null);
             send.setText(counts[1] == 0 ? "Send" : "Send " + counts[1] + " pending");
@@ -594,7 +665,7 @@ public final class ReviewToolWindow implements ToolWindowFactory, DumbAware {
                 selectBase();
             }
 
-            Object shown = List.of(changed.files(), changed.session().get("threads"));
+            Object shown = Arrays.asList(changed.files(), changed.session().get("threads"), guide);
             if (all || !shown.equals(shownKey)) {
                 shownKey = shown;
                 rebuild();
@@ -639,7 +710,11 @@ public final class ReviewToolWindow implements ToolWindowFactory, DumbAware {
                     if (thread.get("id").getAsInt() == (selected instanceof Integer id ? id : 0)) reselect = child;
                 }
             }
-            if (service.groupByDirectory()) Dir.group(root);
+            switch (grouping()) {
+                case DIRECTORY -> Dir.group(root);
+                case GUIDE -> Guide.group(root, Guide.of(state.session()));
+                case NONE -> {}
+            }
             rebuilding = true;
             tree.setModel(new DefaultTreeModel(root));
             // Expanded again where it was, without scrolling to the nodes it expands.
@@ -649,13 +724,63 @@ public final class ReviewToolWindow implements ToolWindowFactory, DumbAware {
                 DefaultMutableTreeNode node = (DefaultMutableTreeNode) nodes.nextElement();
                 TreePath path = new TreePath(node.getPath());
                 if (!node.isLeaf() && !collapsed.contains(key(node)) && (node.isRoot() || tree.isExpanded(path.getParentPath()))) tree.expandPath(path);
+                if (node.getUserObject() instanceof Guide.Chapter chapter && chapter.equals(selected)) reselect = node;
             }
             tree.setScrollsOnExpand(scrolls);
             if (reselect != null) tree.setSelectionPath(new TreePath(reselect.getPath()));
             rebuilding = false;
+            narrate();
         }
 
-        /** What a node of a directory or a file stays across rebuilds: its path. */
+        /** Group By as the tree shows it: on a session without a guide, Guide gives way to the choice made before it. */
+        private ReviewService.GroupBy grouping() {
+            ReviewService.GroupBy by = service.groupBy();
+            return by == ReviewService.GroupBy.GUIDE && Guide.of(state.session()) == null ? service.beforeGuide() : by;
+        }
+
+        /** Under the tree, in Group By › Guide only: the chapter of the selection, its title in bold and its body, else the intent of the guide. */
+        private void narrate() {
+            boolean guided = state.session() != null && grouping() == ReviewService.GroupBy.GUIDE;
+            if (split.getSecondComponent() != (guided ? narrationScroll : null)) split.setSecondComponent(guided ? narrationScroll : null);
+            if (!guided) return;
+            Guide.Chapter chapter = null;
+            for (TreeNode node = (TreeNode) tree.getLastSelectedPathComponent(); node != null; node = node.getParent()) {
+                if (((DefaultMutableTreeNode) node).getUserObject() instanceof Guide.Chapter shown) chapter = shown;
+            }
+            String markdown = chapter != null && chapter.number() > 0 ? "**" + chapter.title() + "**\n\n" + chapter.body()
+                : Guide.of(state.session()).get("intent").getAsString();
+            if (markdown.equals(narrated)) return;
+            narrated = markdown;
+            narration.setText(ThreadView.html(project, markdown));
+            narration.setCaretPosition(0);
+        }
+
+        /** « Guide written on main (default branch) (3f2a9c1) · Today 10:05 », named as the selector names its base, and whether the code changed since. */
+        private void showGuide() {
+            JsonObject guide = Guide.of(state.session());
+            stale.setVisible(guide != null && !guide.getAsJsonObject("on").get("tree").getAsString().equals(state.tree()));
+            guideLine.setEnabled(guide != null);
+            if (guide == null) {
+                guideLine.setText("No guide: /review-local guide asks Claude for one");
+                GuideTab.close(project);
+                return;
+            }
+            JsonObject on = guide.getAsJsonObject("on");
+            String name = on.get("ref").getAsString();
+            for (int i = 0; i < bases.getItemCount(); i++) {
+                if (bases.getItemAt(i).get("ref").getAsString().equals(name)) name = bases.getItemAt(i).get("name").getAsString();
+            }
+            guideLine.setText("Guide written on " + name + " (" + on.get("base").getAsString().substring(0, 7) + ") · "
+                + DateFormatUtil.formatPrettyDateTime(Instant.parse(guide.get("writtenAt").getAsString()).toEpochMilli()));
+            GuideTab.update(project, Guide.markdown(guide, guideLine.getText()));
+        }
+
+        private void openGuide() {
+            JsonObject guide = Guide.of(state.session());
+            if (guide != null) GuideTab.open(project, Guide.markdown(guide, guideLine.getText()));
+        }
+
+        /** What a node of a directory or a file stays across rebuilds: its path; a chapter, its number, title and narration. */
         private static Object key(DefaultMutableTreeNode node) {
             return node.getUserObject() instanceof JsonObject file ? file.get("path").getAsString() : node.getUserObject();
         }
@@ -669,6 +794,8 @@ public final class ReviewToolWindow implements ToolWindowFactory, DumbAware {
                     for (JsonObject base : loaded) bases.addItem(base);
                     updating = false;
                     selectBase();
+                    // The base of the guide, named as the selector names it.
+                    showGuide();
                 });
             });
         }
@@ -701,8 +828,8 @@ public final class ReviewToolWindow implements ToolWindowFactory, DumbAware {
             show(state, true);
         }
 
-        void groupByDirectory(boolean grouped) {
-            service.groupByDirectory(grouped);
+        void groupBy(ReviewService.GroupBy by) {
+            service.groupBy(by);
             show(state, true);
         }
 
@@ -761,7 +888,7 @@ public final class ReviewToolWindow implements ToolWindowFactory, DumbAware {
         private void toggleViewed(JsonObject file) {
             String path = file.get("path").getAsString();
             boolean viewed = !ReviewService.viewed(state.session(), path);
-            WriteIntentReadAction.run(() -> ReviewDiffAction.markViewed(project, state.id(), path, viewed, service::refresh));
+            WriteIntentReadAction.run(() -> ReviewDiffAction.markViewed(project, state.id(), List.of(path), viewed, service::refresh));
             if (viewed) viewedNext(path, false);
         }
 
@@ -805,12 +932,12 @@ public final class ReviewToolWindow implements ToolWindowFactory, DumbAware {
             return Placement.byLine(threads);
         }
 
-        /** The path of the selected file, or the id of the selected thread. */
+        /** The path of the selected file, the id of the selected thread, or the selected chapter. */
         private Object selected() {
             DefaultMutableTreeNode node = (DefaultMutableTreeNode) tree.getLastSelectedPathComponent();
             if (node != null && node.getUserObject() instanceof JsonObject file) return file.get("path").getAsString();
             if (node != null && node.getUserObject() instanceof ThreadNode shown) return shown.thread().get("id").getAsInt();
-            return null;
+            return node != null && node.getUserObject() instanceof Guide.Chapter chapter ? chapter : null;
         }
 
         /**
@@ -891,6 +1018,10 @@ public final class ReviewToolWindow implements ToolWindowFactory, DumbAware {
                     thread(node.thread());
                     return;
                 }
+                if (shown instanceof Guide.Chapter chapter) {
+                    chapter(chapter, (DefaultMutableTreeNode) value);
+                    return;
+                }
                 if (!(shown instanceof JsonObject file)) return;
                 String path = file.get("path").getAsString();
                 String name = path.substring(path.lastIndexOf('/') + 1);
@@ -907,11 +1038,27 @@ public final class ReviewToolWindow implements ToolWindowFactory, DumbAware {
                 };
                 append(name, new SimpleTextAttributes(status.equals("deleted") ? SimpleTextAttributes.STYLE_STRIKEOUT : SimpleTextAttributes.STYLE_PLAIN,
                     service.diffView() && viewed ? JBColor.GRAY : color.getColor()));
-                if (!service.groupByDirectory() && path.contains("/")) append("  " + path.substring(0, path.lastIndexOf('/')), SimpleTextAttributes.GRAYED_ATTRIBUTES);
+                if (grouping() != ReviewService.GroupBy.DIRECTORY && path.contains("/")) append("  " + path.substring(0, path.lastIndexOf('/')), SimpleTextAttributes.GRAYED_ATTRIBUTES);
                 int[] counts = Placement.counts(state.session(), path);
                 if (counts[0] > 0) append("  " + counts[0] + " waiting for Claude", SimpleTextAttributes.GRAYED_ATTRIBUTES);
                 if (counts[1] > 0) append("  " + counts[1] + " pending", new SimpleTextAttributes(SimpleTextAttributes.STYLE_PLAIN, AMBER));
                 if (counts[2] > 0 && service.resolvedToo()) append("  " + counts[2] + " resolved", SimpleTextAttributes.GRAYED_ATTRIBUTES);
+            }
+
+            /** « 2. Storage  1/3 viewed », in grey once all its files are Viewed; the count in the Diff view only, where files have their checkbox. */
+            private void chapter(Guide.Chapter chapter, DefaultMutableTreeNode node) {
+                int files = 0;
+                int viewed = 0;
+                for (TreeNode child : Collections.list(node.children())) {
+                    if (!(((DefaultMutableTreeNode) child).getUserObject() instanceof JsonObject file) || !checkable(file)) continue;
+                    files++;
+                    if (ReviewService.viewed(state.session(), file.get("path").getAsString())) viewed++;
+                }
+                boolean counted = service.diffView() && files > 0;
+                setIcon(AllIcons.Nodes.Folder);
+                append(chapter.number() > 0 ? chapter.number() + ". " + chapter.title() : chapter.title(),
+                    counted && viewed == files ? SimpleTextAttributes.GRAYED_BOLD_ATTRIBUTES : SimpleTextAttributes.REGULAR_BOLD_ATTRIBUTES);
+                if (counted) append("  " + viewed + "/" + files + " viewed", SimpleTextAttributes.GRAYED_ATTRIBUTES);
             }
 
             /** « #12 · Line -5 · Pending · old code », the status, if any, in the color of the file's counts; « Replied » on a thread not Resolved where Claude wrote after my last sent message. */

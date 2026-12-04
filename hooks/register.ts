@@ -641,7 +641,9 @@ export const register: Register = on => {
             guide = guidePrompt(at.worktree!, tree.body.base);
         }
         // Never awaited: the prompt opens its turn once Claude is idle; dropped by an Esc, /review-local guide is typed again.
-        const ask = () => { if (guide) void $.prompt.submit({ text: guiding = guide }).catch(() => {}); };
+        // The consent of the typed command: without it, the host refuses a submit from a command.run hook, which holds the turn.
+        const ask = () => { if (guide) void $.prompt.submit({ text: guiding = guide, consent: 'Typed /review-local guide' })
+            .catch(error => $.ui.log(`claude-reviews: the guide prompt was not submitted: ${error.message}`)); };
         const writes = guide ? '; Claude writes the guide' : '';
         if (ide?.launcher) {
             // The request first: the IDE shows the review at its first poll, even in a project the launcher is opening.
