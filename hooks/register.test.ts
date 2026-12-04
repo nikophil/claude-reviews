@@ -62,6 +62,7 @@ async function mod(cwd: string, { serverPort = port as number | string, launcher
     let spawned: object = { model: 'opus', agentId: 'fork-1' };
     let root = cwd;
     let shell = cwd;
+    let commanding = false;
     const $ = {
         plugin: { name: 'local-reviews', root: ROOT },
         // A run of the tests over SSH must not change what the mod does.
@@ -95,7 +96,14 @@ async function mod(cwd: string, { serverPort = port as number | string, launcher
             sleep: () => sleep(),
         },
         agent: { spawn: async (input: object) => (seen.spawned.push(input), spawned) },
-        prompt: { submit: async ({ text }: { text: string }) => (seen.submitted.push(text), { text, ...await answer }) },
+        prompt: {
+            // As the host: a command.run hook holds the turn, which a submit without consent would wait on.
+            submit: async ({ text, consent }: { text: string; consent?: string }) => {
+                if (commanding && !consent) throw new Error('prompt.submit: called from a command.run hook, it would wait on the turn this hook is holding');
+                seen.submitted.push(text);
+                return { text, ...await answer };
+            },
+        },
         session: { append: async () => { seen.appended++; }, root: async () => root, cwd: async () => shell },
         tool: { register: async (tool: { name: string; description: string; inputSchema: any }) => (seen.tools.push(tool), { tool: `mcp__local-reviews__${tool.name}` }) },
         command: { register: async ({ name }: { name: string }) => ({ command: name }) },
@@ -123,7 +131,9 @@ async function mod(cwd: string, { serverPort = port as number | string, launcher
     async function fire(event: string, e: any): Promise<any> {
         const found = hooks.filter(h => h.event === event && Object.entries(h.matcher).every(([key, value]) => e[key] === value));
         const run = async (i: number, input: any): Promise<any> => i < found.length ? found[i].hook($, input, (next: any) => run(i + 1, next)) : engine[event](input);
-        return run(0, e);
+        if (event !== 'command.run') return run(0, e);
+        commanding = true;
+        try { return await run(0, e); } finally { commanding = false; }
     }
     const settle = () => new Promise(resolve => setTimeout(resolve, 20));
     // The server writes this file; here the harness stands in for it, pointing the mod at the test server (or the port under test).
