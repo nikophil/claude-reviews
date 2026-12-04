@@ -257,14 +257,14 @@ export function openSession(path: unknown) {
     });
 }
 
-type Pull = { number: number; title: string; headRefName: string; baseRefName: string; isCrossRepository: boolean; headRepositoryOwner: { login: string } };
+type Pull = { headRefName: string; baseRefName: string; isCrossRepository: boolean; headRepositoryOwner: { login: string } };
 
 /** The open pull requests of the worktree's GitHub repository, by gh, kept 60 s; none when gh fails or takes over 2 s. */
 const pulls = new Map<string, { at: number; list: Promise<Pull[]> }>();
 function openPulls(worktree: string): Promise<Pull[]> {
     const kept = pulls.get(worktree);
     if (kept && Date.now() - kept.at < 60_000) return kept.list;
-    const list = new Promise<Pull[]>(resolve => execFile('gh', ['pr', 'list', '--state', 'open', '--limit', '100', '--json', 'number,title,headRefName,baseRefName,isCrossRepository,headRepositoryOwner'],
+    const list = new Promise<Pull[]>(resolve => execFile('gh', ['pr', 'list', '--state', 'open', '--limit', '100', '--json', 'headRefName,baseRefName,isCrossRepository,headRepositoryOwner'],
         { cwd: worktree, timeout: 2000 }, (error, stdout) => {
             try {
                 resolve(error ? [] : JSON.parse(stdout));
