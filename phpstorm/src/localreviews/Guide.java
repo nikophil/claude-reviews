@@ -52,6 +52,50 @@ final class Guide {
         root.add(left);
     }
 
+    /**
+     * The guide as one Markdown document: title, the line `written`, intent, diagram, then each chapter with its files.
+     * As in a message, its raw HTML is escaped and an image becomes a link, which loads nothing.
+     */
+    // ponytail: `![` becomes `[` everywhere, in code too; an HTML image is escaped, nothing else is filtered.
+    static String markdown(JsonObject guide, String written) {
+        // The diagram and the paths between fences longer than any run of backticks in them, which would close them early.
+        String diagram = guide.get("diagram").getAsString();
+        String fence = "`".repeat(Math.max(3, ticks(diagram) + 1));
+        StringBuilder text = new StringBuilder("# Guide\n\n").append(prose(written)).append("\n\n").append(prose(guide.get("intent").getAsString()))
+            .append("\n\n").append(fence).append("mermaid\n").append(diagram).append('\n').append(fence).append('\n');
+        JsonArray chapters = guide.getAsJsonArray("chapters");
+        for (int i = 0; i < chapters.size(); i++) {
+            JsonObject chapter = chapters.get(i).getAsJsonObject();
+            text.append("\n## ").append(i + 1).append(". ").append(prose(chapter.get("title").getAsString()))
+                .append("\n\n").append(prose(chapter.get("body").getAsString())).append("\n\n");
+            for (JsonElement element : chapter.getAsJsonArray("files")) {
+                JsonObject file = element.getAsJsonObject();
+                String path = file.get("path").getAsString();
+                String span = "`".repeat(ticks(path) + 1);
+                String pad = span.length() > 1 ? " " : "";
+                text.append("- ").append(span).append(pad).append(path).append(pad).append(span);
+                if (file.get("summary") instanceof JsonElement summary && summary.isJsonPrimitive()) text.append(" — ").append(prose(summary.getAsString()));
+                text.append('\n');
+            }
+        }
+        return text.toString();
+    }
+
+    /** The longest run of backticks in `text`. */
+    private static int ticks(String text) {
+        int longest = 0;
+        int run = 0;
+        for (char c : text.toCharArray()) {
+            run = c == '`' ? run + 1 : 0;
+            longest = Math.max(longest, run);
+        }
+        return longest;
+    }
+
+    private static String prose(String markdown) {
+        return ThreadView.escapeHtml(markdown).replace("![", "[");
+    }
+
     /** The line above the diff of `path`: « Chapter 2 of 4 · Storage — Stores the guide. », « Not in the guide »; null without a guide. */
     static String line(JsonObject guide, String path) {
         if (guide == null) return null;

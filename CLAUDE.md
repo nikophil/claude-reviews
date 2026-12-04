@@ -76,6 +76,7 @@ Read `BRIEF.md`, `GLOSSARY.md` and `docs/adr/` before changing the code, and nam
   in Group By › Guide, a pane under the tree shows the narration of the chapter of the selection, else the intent of the guide;
   the diff of a file shows its chapter and the sentence of the file in a line above it, whatever Group By, and a rewritten guide replaces the tab of the diff at the next opening of a file;
   under the counters, a line says on which base and when the guide was written, or that there is none, and warns when the displayed tree differs from the one of the guide;
+  a click on that line opens the whole guide in a read-only editor tab, `Guide.md`, on the Markdown preview alone, whose text a new guide replaces and which an Approve, a closed review or a session without a guide closes;
   and offers Suggest Change, Comment on File and Copy Threads as Markdown, in the same format as the web UI;
   each thread not Resolved has its "Answer without changing code" checkbox, and the Send of the whole session asks for a review message and its own checkbox in a dialog; it only talks to the API, like any client ([ADR 0004](docs/adr/0004-clients-and-mod-separated-by-the-api.md)).
 - `phpstorm/ui-test/`: the UI tests of the plugin, in Kotlin, with JetBrains' Starter and Driver, under Gradle in Docker ([ADR 0005](docs/adr/0005-phpstorm-ui-tests-with-gradle-in-docker.md));
