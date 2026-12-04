@@ -1637,6 +1637,22 @@ test('/guided-review opens PhpStorm at the end of the guide turn that wrote no g
     assert.equal(storms(dropped, dir), 1);
 });
 
+test('/guided-review opens PhpStorm at once when the host refuses its prompt, and a guide written later opens nothing more', async () => {
+    const { dir } = await session([]);
+    const claude = await mod(dir, { launcher: '/opt/bin/phpstorm' });
+    const refused = Promise.reject(new Error('a closed session'));
+    refused.catch(() => {});
+    claude.answer(refused);
+
+    await claude.fire('command.run', { command: 'guided-review', args: '' });
+    await claude.settle();
+    assert.equal(storms(claude, dir), 1);
+    await claude.tool('write_guide', guide(['a.txt']));
+
+    assert.equal(storms(claude, dir), 1);
+    assert.ok(claude.seen.log.includes('claude-reviews: the guide prompt was not submitted: a closed session'), JSON.stringify(claude.seen.log));
+});
+
 test('/guided-review without a PhpStorm launcher submits nothing and says that only PhpStorm shows the guide', async () => {
     const { dir } = await session([]);
     const claude = await mod(dir);
