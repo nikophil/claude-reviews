@@ -10,7 +10,7 @@ import { after, before, test } from 'node:test';
 import { dataHome, git, removeRepos, repo, worktree, write } from '../server/fixture.ts';
 import { notification, start } from '../server/main.ts';
 import { register } from './register.ts';
-import { forkPrompt, prompt } from './watch.ts';
+import { forkPrompt, guidePrompt, prompt } from './watch.ts';
 
 dataHome();
 const ROOT = join(import.meta.dirname, '..');
@@ -62,6 +62,7 @@ async function mod(cwd: string, { serverPort = port as number | string, launcher
     let spawned: object = { model: 'opus', agentId: 'fork-1' };
     let root = cwd;
     let shell = cwd;
+    let commanding = false;
     const $ = {
         plugin: { name: 'local-reviews', root: ROOT },
         // A run of the tests over SSH must not change what the mod does.
@@ -95,7 +96,14 @@ async function mod(cwd: string, { serverPort = port as number | string, launcher
             sleep: () => sleep(),
         },
         agent: { spawn: async (input: object) => (seen.spawned.push(input), spawned) },
-        prompt: { submit: async ({ text }: { text: string }) => (seen.submitted.push(text), { text, ...await answer }) },
+        prompt: {
+            // As the host: a command.run hook holds the turn, which a submit without consent would wait on.
+            submit: async ({ text, consent }: { text: string; consent?: string }) => {
+                if (commanding && !consent) throw new Error('prompt.submit: called from a command.run hook, it would wait on the turn this hook is holding');
+                seen.submitted.push(text);
+                return { text, ...await answer };
+            },
+        },
         session: { append: async () => { seen.appended++; }, root: async () => root, cwd: async () => shell },
         tool: { register: async (tool: { name: string; description: string; inputSchema: any }) => (seen.tools.push(tool), { tool: `mcp__local-reviews__${tool.name}` }) },
         command: { register: async ({ name }: { name: string }) => ({ command: name }) },
@@ -123,7 +131,9 @@ async function mod(cwd: string, { serverPort = port as number | string, launcher
     async function fire(event: string, e: any): Promise<any> {
         const found = hooks.filter(h => h.event === event && Object.entries(h.matcher).every(([key, value]) => e[key] === value));
         const run = async (i: number, input: any): Promise<any> => i < found.length ? found[i].hook($, input, (next: any) => run(i + 1, next)) : engine[event](input);
-        return run(0, e);
+        if (event !== 'command.run') return run(0, e);
+        commanding = true;
+        try { return await run(0, e); } finally { commanding = false; }
     }
     const settle = () => new Promise(resolve => setTimeout(resolve, 20));
     // The server writes this file; here the harness stands in for it, pointing the mod at the test server (or the port under test).
@@ -1239,7 +1249,7 @@ test('a corrupt endpoint file is no server: the mod still registers its tools, a
     await until(() => launches(claude).length);
 
     assert.deepEqual(launches(claude), [LAUNCH]);
-    assert.equal(claude.seen.tools.length, 3);
+    assert.equal(claude.seen.tools.length, 4);
 });
 
 test('a launch of an earlier registration of the module neither probes nor adopts the endpoint it reads once the module registered again', async () => {
@@ -1494,4 +1504,190 @@ test('a turn that ends while the root is out of any worktree leaves Claude idle 
 
     assert.deepEqual(claude.seen.spawned, []);
     assert.deepEqual(claude.seen.submitted, [prompt(dir, 1)]);
+});
+
+/** A guide of one chapter per list of paths, as Claude passes it to write_guide. */
+function guide(...chapters: string[][]) {
+    return {
+        intent: 'Change a. Add b.',
+        diagram: 'flowchart LR\n  a --> b',
+        chapters: chapters.map((paths, i) => ({ title: `Chapter ${i + 1}`, body: 'What and why.', files: paths.map(path => ({ path })) })),
+    };
+}
+
+test('write_guide posts the guide to the session of the worktree and answers its base, its chapters, the files placed and those left out', async () => {
+    const { dir, id } = await session([]);
+    write(dir, { 'b.txt': 'b\n', 'c.txt': 'c\n' });
+    const claude = await mod(dir);
+    const { base } = await api('GET', `/api/sessions/${id}/tree`);
+
+    const written = await claude.tool('write_guide', guide(['a.txt']));
+    const whole = await claude.tool('write_guide', guide(['a.txt', 'b.txt'], ['c.txt']));
+
+    const { guide: stored } = await api('GET', `/api/sessions/${id}`);
+    assert.deepEqual(written, { result: `Written on HEAD (${base.slice(0, 7)}). 1 chapter, 1 of 3 files. Not placed: b.txt, c.txt` });
+    assert.deepEqual(whole, { result: `Written on HEAD (${base.slice(0, 7)}). 2 chapters, 3 of 3 files.` });
+    assert.deepEqual(stored.chapters.map((chapter: any) => chapter.files.map((file: any) => file.path)), [['a.txt', 'b.txt'], ['c.txt']]);
+});
+
+test('a guide written wakes nobody: the next poll submits no prompt and spawns no fork', async () => {
+    const { dir } = await session([]);
+    const claude = await mod(dir);
+    await claude.poll();
+
+    await claude.tool('write_guide', guide(['a.txt']));
+    await claude.poll();
+    await claude.fire('turn.start', { text: 'work', turnId: 't1' });
+    await claude.tool('write_guide', guide(['a.txt']));
+    await claude.poll();
+
+    assert.deepEqual(claude.seen.submitted, []);
+    assert.deepEqual(claude.seen.spawned, []);
+});
+
+test('write_guide opens the session of a worktree that has none, and a new one after an Approve', async () => {
+    const dir = repo({ 'a.txt': 'a\n' });
+    write(dir, { 'a.txt': 'A\n' });
+    const claude = await mod(dir);
+
+    const first = await claude.tool('write_guide', guide(['a.txt']));
+    const opened = await api('GET', `/api/sessions?worktree=${encodeURIComponent(dir)}`);
+    await api('POST', `/api/sessions/${opened.id}/approve`, {});
+    const second = await claude.tool('write_guide', guide(['a.txt']));
+    const reopened = await api('GET', `/api/sessions?worktree=${encodeURIComponent(dir)}`);
+
+    assert.match(first.result, /^Written on HEAD/);
+    assert.equal(opened.guide.chapters.length, 1);
+    assert.match(second.result, /^Written on HEAD/);
+    assert.notEqual(reopened.id, opened.id);
+    assert.equal(reopened.guide.chapters.length, 1);
+});
+
+test('write_guide gives the 400 of the server as its deny, with the paths it names', async () => {
+    const { dir } = await session([]);
+    const claude = await mod(dir);
+
+    const refused = await claude.tool('write_guide', guide(['a.txt', 'nope.txt']));
+
+    assert.match(refused.deny, /not in the diff: nope\.txt/);
+});
+
+test('the description of write_guide asks for a reading order, every file once, one Mermaid diagram in its field, and only on request', async () => {
+    const claude = await mod(repo({ 'a.txt': 'a\n' }));
+
+    const { description, inputSchema } = claude.seen.tools.find(tool => tool.name === 'write_guide')!;
+
+    assert.match(description, /reading order/);
+    assert.match(description, /not a hunt for bugs/);
+    assert.match(description, /every file of the diff once/);
+    assert.match(description, /one Mermaid diagram/);
+    assert.match(description, /never ASCII/);
+    assert.match(description, /untracked/);
+    assert.match(description, /only when the user or a prompt of claude-reviews asks/);
+    assert.deepEqual(inputSchema.required, ['intent', 'diagram', 'chapters']);
+});
+
+/** The number of times PhpStorm was launched on `dir`. */
+const storms = (claude: { seen: { run: string[][] } }, dir: string) => claude.seen.run.filter(argv => argv.includes('/opt/bin/phpstorm') && argv.includes(dir)).length;
+
+test('/guided-review submits the guide prompt with the base of the session, without awaiting it, and opens PhpStorm only once write_guide is accepted', async () => {
+    const { dir, id } = await session([]);
+    const claude = await mod(dir, { launcher: '/opt/bin/phpstorm' });
+    const { base } = await api('GET', `/api/sessions/${id}/tree`);
+    // A prompt that never opens its turn: the command answers all the same.
+    claude.answer(new Promise(() => {}));
+
+    const command = await claude.fire('command.run', { command: 'guided-review', args: '' });
+    await claude.fire('prompt.submit', { text: claude.seen.submitted[0], origin: { kind: 'plugin', name: 'local-reviews' } });
+    const refused = await claude.tool('write_guide', guide(['nowhere.txt']));
+
+    assert.equal(command.text, 'claude-reviews: Claude writes the guide; PhpStorm opens once it is written');
+    assert.deepEqual(claude.seen.submitted, [guidePrompt(dir, base)]);
+    assert.ok(refused.deny);
+    assert.equal(storms(claude, dir), 0);
+    assert.equal((await api('GET', `/api/sessions/${id}`)).showRequestedAt, null);
+
+    await claude.tool('write_guide', guide(['a.txt']));
+    await claude.fire('turn.complete', { reason: 'answer', answer: 'Written.', turnId: 't1' });
+
+    assert.equal(storms(claude, dir), 1, JSON.stringify(claude.seen.run));
+    assert.ok((await api('GET', `/api/sessions/${id}`)).showRequestedAt);
+    assert.equal(guidePrompt(dir, base), `claude-reviews: write the guide of the review of the worktree ${dir} with write_guide: a reading order of its diff, \`git diff ${base}\` and the untracked files, not a hunt for bugs. `
+        + 'If you wrote this change in this conversation, write as its author: why, where to slow down, what you did not verify. '
+        + 'Otherwise write as its reader: read the description of its PR (gh pr view) and its commits (git log), order the diff by importance, and say where to slow down.');
+});
+
+test('/guided-review opens PhpStorm at the end of the guide turn that wrote no guide, not at the end of the turn before it, and at once when its prompt is dropped', async () => {
+    const { dir } = await session([]);
+    const ended = await mod(dir, { launcher: '/opt/bin/phpstorm' });
+    const dropped = await mod(dir, { launcher: '/opt/bin/phpstorm' });
+
+    // Typed while Claude works: the turn under way ends before the guide prompt enters.
+    await ended.fire('command.run', { command: 'guided-review', args: '' });
+    await ended.fire('turn.complete', { reason: 'answer', answer: 'Done.', turnId: 't1' });
+    assert.equal(storms(ended, dir), 0);
+    await ended.fire('prompt.submit', { text: ended.seen.submitted[0], origin: { kind: 'plugin', name: 'local-reviews' } });
+    await ended.fire('turn.complete', { reason: 'interrupted', turnId: 't2' });
+
+    await dropped.fire('command.run', { command: 'guided-review', args: '' });
+    dropped.engine['prompt.submit'] = () => ({ drop: 'Esc' });
+    await dropped.fire('prompt.submit', { text: dropped.seen.submitted[0], origin: { kind: 'plugin', name: 'local-reviews' } });
+
+    assert.equal(storms(ended, dir), 1);
+    assert.equal(storms(dropped, dir), 1);
+});
+
+test('/guided-review opens PhpStorm at once when the host refuses its prompt, and a guide written later opens nothing more', async () => {
+    const { dir } = await session([]);
+    const claude = await mod(dir, { launcher: '/opt/bin/phpstorm' });
+    const refused = Promise.reject(new Error('a closed session'));
+    refused.catch(() => {});
+    claude.answer(refused);
+
+    await claude.fire('command.run', { command: 'guided-review', args: '' });
+    await claude.settle();
+    assert.equal(storms(claude, dir), 1);
+    await claude.tool('write_guide', guide(['a.txt']));
+
+    assert.equal(storms(claude, dir), 1);
+    assert.ok(claude.seen.log.includes('claude-reviews: the guide prompt was not submitted: a closed session'), JSON.stringify(claude.seen.log));
+});
+
+test('/guided-review without a PhpStorm launcher submits nothing and says that only PhpStorm shows the guide', async () => {
+    const { dir } = await session([]);
+    const claude = await mod(dir);
+
+    const command = await claude.fire('command.run', { command: 'guided-review', args: '' });
+
+    assert.equal(command.text, 'claude-reviews: PhpStorm not found: only PhpStorm shows the guide');
+    assert.deepEqual(claude.seen.submitted, []);
+});
+
+test('a guide that /guided-review did not ask for opens nothing', async () => {
+    const { dir } = await session([]);
+    const claude = await mod(dir, { launcher: '/opt/bin/phpstorm' });
+
+    await claude.tool('write_guide', guide(['a.txt']));
+
+    assert.equal(storms(claude, dir), 0);
+});
+
+test('/review-local phpstorm submits no prompt', async () => {
+    const { dir } = await session([]);
+    const claude = await mod(dir, { launcher: '/opt/bin/phpstorm' });
+
+    await claude.fire('command.run', { command: 'review-local', args: 'phpstorm' });
+
+    assert.deepEqual(claude.seen.submitted, []);
+});
+
+test('the guide prompt as the first prompt of a Claude session carries the threads waiting in its context', async () => {
+    const { dir, id } = await session(['One', 'Two']);
+    const claude = await mod(dir, { launcher: '/opt/bin/phpstorm' });
+    await claude.fire('command.run', { command: 'guided-review', args: '' });
+
+    const first = await claude.fire('prompt.submit', { text: claude.seen.submitted[0], wait: false, origin: { kind: 'plugin', name: 'local-reviews' } });
+
+    assert.deepEqual(first.text, guidePrompt(dir, (await api('GET', `/api/sessions/${id}/tree`)).base));
+    assert.deepEqual(first.context, [prompt(dir, 2)]);
 });

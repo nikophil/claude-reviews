@@ -1369,3 +1369,134 @@ test('at turn-complete after a Send that left no thread waiting but carried a re
     const text = 'Claude answered the review message';
     assert.deepEqual(notified, [process.platform === 'darwin' ? notification(text, 'darwin') : ['notify-send', 'claude-reviews', text]]);
 });
+
+/** A worktree whose diff against HEAD changes a.txt and adds the untracked c.txt, with its open session. */
+async function guided(): Promise<{ dir: string; id: string }> {
+    const dir = repo({ 'a.txt': 'a\n', 'b.txt': 'b\n' });
+    write(dir, { 'a.txt': 'A\n', 'c.txt': 'c\n' });
+    return { dir, id: (await api('POST', '/api/sessions', { worktree: dir })).body.id };
+}
+
+/** A guide of one chapter per list of paths. */
+function guide(...chapters: string[][]) {
+    return {
+        intent: 'Rename a. Add c.',
+        diagram: 'flowchart LR\n  a --> c',
+        chapters: chapters.map((paths, i) => ({ title: `Chapter ${i + 1}`, body: 'What and why.', files: paths.map(path => ({ path, summary: `About ${path}.` })) })),
+    };
+}
+
+test('POST /guide stores the guide stamped with the ref, base and tree of /tree and the date, and every route of the session returns it', async () => {
+    const { dir, id } = await guided();
+    const shown = (await api('GET', `/api/sessions/${id}/tree`)).body;
+
+    const written = await api('POST', `/api/sessions/${id}/guide`, guide(['a.txt'], ['c.txt']));
+
+    assert.equal(written.status, 200);
+    assert.equal(written.body.id, id);
+    const { writtenAt, ...stored } = written.body.guide;
+    assert.deepEqual(stored, { ...guide(['a.txt'], ['c.txt']), on: shown });
+    assert.ok(Date.now() - Date.parse(writtenAt) < 10_000);
+    assert.deepEqual((await api('GET', `/api/sessions/${id}`)).body.guide, written.body.guide);
+    assert.deepEqual((await api('GET', `/api/sessions?worktree=${encodeURIComponent(dir)}`)).body.guide, written.body.guide);
+    assert.deepEqual(JSON.parse(readFileSync(join(data, 'sessions', `${id}.json`), 'utf8')).guide, written.body.guide);
+});
+
+test('a session without a guide has no guide field', async () => {
+    const { id } = await guided();
+
+    assert.equal('guide' in (await api('GET', `/api/sessions/${id}`)).body, false);
+});
+
+test('POST /guide refuses with 400 each path out of the diff and each path placed twice, named in one message, and keeps the previous guide', async () => {
+    const { id } = await guided();
+    const first = (await api('POST', `/api/sessions/${id}/guide`, guide(['a.txt', 'c.txt']))).body.guide;
+
+    const refused = await api('POST', `/api/sessions/${id}/guide`, guide(['a.txt', 'b.txt'], ['a.txt', 'gone.txt', 'c.txt']));
+
+    assert.equal(refused.status, 400);
+    for (const path of ['b.txt', 'gone.txt']) assert.match(refused.body.error, new RegExp(`${path}.*not in the diff|not in the diff.*${path}`));
+    assert.match(refused.body.error, /a\.txt.*twice|twice.*a\.txt/);
+    assert.doesNotMatch(refused.body.error, /c\.txt/);
+    assert.deepEqual((await api('GET', `/api/sessions/${id}`)).body.guide, first);
+});
+
+test('a file of the diff left out of every chapter is no error', async () => {
+    const { id } = await guided();
+
+    const written = await api('POST', `/api/sessions/${id}/guide`, guide(['a.txt']));
+
+    assert.equal(written.status, 200);
+    assert.deepEqual(written.body.guide.chapters.flatMap((chapter: any) => chapter.files.map((file: any) => file.path)), ['a.txt']);
+});
+
+test('POST /guide refuses a malformed guide with 400', async () => {
+    const { id } = await guided();
+    const valid = guide(['a.txt']);
+    const chapter = valid.chapters[0];
+    const cases: Record<string, object> = {
+        'intent missing': { ...valid, intent: undefined },
+        'intent empty': { ...valid, intent: ' ' },
+        'diagram missing': { ...valid, diagram: undefined },
+        'diagram not a string': { ...valid, diagram: 3 },
+        'diagram in a fence': { ...valid, diagram: '```mermaid\nflowchart LR\n  a --> c\n```' },
+        'a second diagram in intent': { ...valid, intent: 'Two.\n\n```mermaid\nflowchart LR\n  a --> b\n```' },
+        'a second diagram in a chapter': { ...valid, chapters: [{ ...chapter, body: 'See:\n```mermaid\nflowchart LR\n  a --> b\n```' }] },
+        'chapters missing': { ...valid, chapters: undefined },
+        'chapters empty': { ...valid, chapters: [] },
+        'chapter without title': { ...valid, chapters: [{ ...chapter, title: '' }] },
+        'chapter without body': { ...valid, chapters: [{ ...chapter, body: undefined }] },
+        'chapter without files': { ...valid, chapters: [{ ...chapter, files: [] }] },
+        'summary not a string': { ...valid, chapters: [{ ...chapter, files: [{ path: 'a.txt', summary: 1 }] }] },
+        'file null': { ...valid, chapters: [{ ...chapter, files: [null] }] },
+        'file a string': { ...valid, chapters: [{ ...chapter, files: ['a.txt'] }] },
+        'path not canonical': { ...valid, chapters: [{ ...chapter, files: [{ path: './a.txt' }] }] },
+    };
+
+    for (const [name, body] of Object.entries(cases)) {
+        const refused = await api('POST', `/api/sessions/${id}/guide`, body);
+        assert.equal(refused.status, 400, name);
+        assert.ok(refused.body.error, name);
+        if (name.startsWith('file ')) assert.match(refused.body.error, /each file a path and an optional summary/, name);
+    }
+    assert.equal('guide' in (await api('GET', `/api/sessions/${id}`)).body, false);
+});
+
+test('a second POST /guide replaces the guide, stamped on the base chosen since', async () => {
+    const dir = repo({ 'a.txt': 'a\n', 'b.txt': 'b\n' });
+    git(dir, 'branch', 'old');
+    write(dir, { 'b.txt': 'B\n' });
+    git(dir, 'commit', '-q', '-am', 'b');
+    write(dir, { 'a.txt': 'A\n' });
+    const { id } = (await api('POST', '/api/sessions', { worktree: dir })).body;
+    await api('POST', `/api/sessions/${id}/guide`, guide(['a.txt']));
+    assert.equal((await api('POST', `/api/sessions/${id}/base`, { base: 'refs/heads/old' })).status, 200);
+
+    const second = await api('POST', `/api/sessions/${id}/guide`, guide(['b.txt'], ['a.txt']));
+
+    assert.equal(second.status, 200);
+    assert.deepEqual(second.body.guide.on, (await api('GET', `/api/sessions/${id}/tree`)).body);
+    assert.equal(second.body.guide.on.ref, 'refs/heads/old');
+    assert.deepEqual(second.body.guide.chapters.map((chapter: any) => chapter.title), ['Chapter 1', 'Chapter 2']);
+    assert.deepEqual(second.body.guide.chapters[0].files, [{ path: 'b.txt', summary: 'About b.txt.' }]);
+});
+
+test('an approved session refuses POST /guide with 409, and keeps its guide; a session closed because its worktree is gone keeps it too', async () => {
+    const { id } = await guided();
+    const kept = (await api('POST', `/api/sessions/${id}/guide`, guide(['a.txt']))).body.guide;
+    await api('POST', `/api/sessions/${id}/approve`, {});
+
+    const refused = await api('POST', `/api/sessions/${id}/guide`, guide(['c.txt']));
+
+    assert.equal(refused.status, 409);
+    assert.equal(refused.body.error, 'session approved');
+    assert.deepEqual((await api('GET', `/api/sessions/${id}`)).body.guide, kept);
+
+    const gone = await guided();
+    const left = (await api('POST', `/api/sessions/${gone.id}/guide`, guide(['a.txt']))).body.guide;
+    vanish(gone.dir);
+    await api('GET', '/api/sessions');
+    const closed = await api('GET', `/api/sessions/${gone.id}`);
+    assert.equal(closed.body.closedBecause, 'worktree-gone');
+    assert.deepEqual(closed.body.guide, left);
+});

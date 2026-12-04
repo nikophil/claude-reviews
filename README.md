@@ -53,6 +53,7 @@ it writes its port and its token to `~/.local/share/claude-reviews/endpoint`, wh
 ## Usage
 
 1. In a Claude session, run `/review-local`: the review session of the worktree opens in the browser, or in PhpStorm or VS Code, as you choose, when they are installed.
+   `/guided-review` instead has Claude write a reading order of the diff, in chapters, then opens it in PhpStorm, which alone shows it.
 2. Click a line number, write, then Add message; the message stays Pending until the Send, which delivers them all.
    The Send of the box instead adds the message and sends its thread at once.
 3. Send: Claude wakes up, replies in each thread waiting for it, and changes the code when a thread asks for it.
@@ -68,6 +69,8 @@ The PhpStorm plugin shows the same session in a "Claude Reviews" tool window, wi
 Its diff folds the unchanged code, as GitHub does, but not the lines of a thread; Collapse Unchanged Fragments, in the ⚙ of the diff, turns it off.
 In the diff, a click on a line number, or a drag over line numbers, opens a thread there;
 in the editor, where that click puts a breakpoint, the context menu of a line number offers Open Review Thread.
+With a guide, Group By › Guide groups the files by chapter, in the order Claude chose, and a pane under them tells the chapter of the selection.
+The line of the guide, under the counters, opens the whole guide in an editor tab, with its diagram drawn by the Markdown preview of the IDE.
 
 ![PhpStorm: the Claude Reviews tool window, and in the editor a thread where Claude replied, then a suggestion waiting for Claude](docs/images/phpstorm.png)
 
