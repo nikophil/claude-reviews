@@ -244,7 +244,7 @@ The server serves the UI and a JSON API, for the UI and the mod.
   at the first `write_guide` accepted, otherwise at the end of the turn of that prompt, whatever its end, or at once when the prompt is dropped or refused;
   without a PhpStorm launcher, it says that only PhpStorm shows the guide and submits nothing; `/review-local phpstorm` leaves the guide as it is.
   A guide prompt that an Esc drops is not submitted again, and as a first prompt it still carries the threads waiting, as a typed one does.
-  Without an argument, it asks where through `$.ui.ask` among the IDEs whose launcher it finds (`phpstorm` from the `PATH`, otherwise the JetBrains Toolbox script; `code` from the `PATH`) and the browser, the browser without a question if it finds none;
+  Without an argument, `/review-local` asks where through `$.ui.ask` among the IDEs whose launcher it finds (`phpstorm` from the `PATH`, otherwise the JetBrains Toolbox script; `code` from the `PATH`) and the browser, the browser without a question if it finds none;
   an IDE without a launcher opens the browser and says so. The launchers and the browser start from the root of the plugin, detached by `nohup`.
 - When the worktree the mod follows, moved only by the writes and the `cd` above, is not the one of `$.session.root()`, `/review-local` and `/guided-review` first ask through `$.ui.ask` which one to open, the latter first, before where:
   the mod then follows the worktree chosen, so that the poll, the tools and the wake go there, and the answer holds until Claude moves the mod again; a dismissed question, or an answer under Other that names neither worktree, opens nothing.
