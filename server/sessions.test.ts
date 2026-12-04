@@ -1182,6 +1182,25 @@ test('an Approve leaves the Pending messages of Resolved threads Pending, as a S
     assert.equal(approved.body.threads[0].messages[1].date, null);
 });
 
+test('a branch chosen as base stays offered under its name once it is no longer the base branch, until another base is chosen', async () => {
+    const dir = branches();
+    const { id } = (await api('POST', '/api/sessions', { worktree: dir })).body;
+    await api('POST', `/api/sessions/${id}/base`, { base: 'refs/heads/near' });
+    // A branch closer to HEAD becomes the base branch.
+    git(dir, 'branch', 'closer');
+
+    const kept = (await api('GET', `/api/sessions/${id}/bases`)).body;
+    await api('POST', `/api/sessions/${id}/base`, { base: 'HEAD' });
+    const left = (await api('GET', `/api/sessions/${id}/bases`)).body;
+
+    assert.deepEqual(kept.slice(2), [
+        { ref: 'origin/HEAD', name: 'main (default branch)' },
+        { ref: 'refs/heads/closer', name: 'closer (base branch)' },
+        { ref: 'refs/heads/near', name: 'near' },
+    ]);
+    assert.deepEqual(left.map((base: any) => base.ref), ['HEAD', 'last-review', 'origin/HEAD', 'refs/heads/closer']);
+});
+
 test('a local branch that holds HEAD and commits of its own, as the next branch of a stack, is not the base branch', async () => {
     const dir = repo({ 'a.txt': 'a\n' });
     git(dir, 'branch', '-m', 'parent');

@@ -279,7 +279,8 @@ function openPulls(worktree: string): Promise<Pull[]> {
 type Base = { ref: string; name: string; disabled?: boolean };
 
 /**
- * The bases of the selector, in its order: Uncommitted changes, Since my last review, the default branch and the base branch.
+ * The bases of the selector, in its order: Uncommitted changes, Since my last review, the default branch and the base branch,
+ * then the branch of the session's base when none of them is it.
  * The base branch is the base of the branch's pull request, else the nearest local branch, none on the default branch;
  * a pull request from a fork is the branch's when a remote of the fork's owner has the branch.
  */
@@ -313,6 +314,8 @@ export async function bases(session: Session): Promise<Base[]> {
     const baseName = mine ? mine.baseRefName : baseRef && name(baseRef);
     if (origin) list.push({ ref: 'origin/HEAD', name: `${defaultName} (${baseName === defaultName ? 'default and base branch' : 'default branch'})` });
     if (baseRef && baseName !== defaultName) list.push({ ref: baseRef, name: `${baseName} (base branch)` });
+    // A branch chosen before, which the base branch no longer names, stays on show while the diff is against it.
+    if (session.base?.startsWith('refs/') && has(session.base) && !list.some(base => base.ref === session.base)) list.push({ ref: session.base, name: name(session.base) });
     return list;
 }
 
