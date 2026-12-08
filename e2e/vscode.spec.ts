@@ -175,7 +175,11 @@ test('the checkbox of a file marks it Viewed and opens the diff of the next file
         await checkbox.check({ timeout: 1000 });
         expect(Object.keys((await session()).viewed)).toEqual(['a.txt']);
     }).toPass();
-    await expect(view.getByText('2 files · 1 viewed')).toBeVisible();
+    // The Claude session of listen() lasts 10 s, which the opening of the view and the check can outlast on a slow machine: the view then says none runs.
+    await expect(async () => {
+        await listen();
+        await expect(view.getByText('2 files · 1 viewed')).toBeVisible({ timeout: 3000 });
+    }).toPass();
     await expect(page.getByRole('tab', { name: /b\.ts \([0-9a-f]{7} ↔ Working tree\)/ })).toBeVisible();
     await view.getByRole('treeitem', { name: /^a\.txt/ }).click();
     const a = page.getByRole('tab', { name: /a\.txt \([0-9a-f]{7} ↔ Working tree\)/, selected: true });
