@@ -7,10 +7,10 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
-import { dataHome, git, removeRepos, repo, worktree, write } from '../server/fixture.ts';
+import { dataHome, git, removeRepos, repo, vanish, worktree, write } from '../server/fixture.ts';
 import { notification, start } from '../server/main.ts';
 import { register } from './register.ts';
-import { forkPrompt, prompt } from './watch.ts';
+import { forkPrompt, openPrompt, prompt } from './watch.ts';
 
 dataHome();
 const ROOT = join(import.meta.dirname, '..');
@@ -62,6 +62,7 @@ async function mod(cwd: string, { serverPort = port as number | string, launcher
     let spawned: object = { model: 'opus', agentId: 'fork-1' };
     let root = cwd;
     let shell = cwd;
+    let commanding = false;
     const $ = {
         plugin: { name: 'local-reviews', root: ROOT },
         // A run of the tests over SSH must not change what the mod does.
@@ -95,7 +96,13 @@ async function mod(cwd: string, { serverPort = port as number | string, launcher
             sleep: () => sleep(),
         },
         agent: { spawn: async (input: object) => (seen.spawned.push(input), spawned) },
-        prompt: { submit: async ({ text }: { text: string }) => (seen.submitted.push(text), { text, ...await answer }) },
+        prompt: {
+            submit: async ({ text, consent }: { text: string; consent?: string }) => {
+                if (commanding && !consent) throw new Error('it would wait on the turn this hook is holding');
+                seen.submitted.push(text);
+                return { text, ...await answer };
+            },
+        },
         session: { append: async () => { seen.appended++; }, root: async () => root, cwd: async () => shell },
         tool: { register: async (tool: { name: string; description: string; inputSchema: any }) => (seen.tools.push(tool), { tool: `mcp__local-reviews__${tool.name}` }) },
         command: { register: async ({ name }: { name: string }) => ({ command: name }) },
@@ -123,7 +130,12 @@ async function mod(cwd: string, { serverPort = port as number | string, launcher
     async function fire(event: string, e: any): Promise<any> {
         const found = hooks.filter(h => h.event === event && Object.entries(h.matcher).every(([key, value]) => e[key] === value));
         const run = async (i: number, input: any): Promise<any> => i < found.length ? found[i].hook($, input, (next: any) => run(i + 1, next)) : engine[event](input);
-        return run(0, e);
+        commanding = event === 'command.run';
+        try {
+            return await run(0, e);
+        } finally {
+            commanding = false;
+        }
     }
     const settle = () => new Promise(resolve => setTimeout(resolve, 20));
     // The server writes this file; here the harness stands in for it, pointing the mod at the test server (or the port under test).
@@ -783,22 +795,20 @@ test('after /cd or EnterWorktree into another worktree, the mod polls it and its
 /** The last message of the first thread of the session `id`. */
 const last = async (id: string) => (await api('GET', `/api/sessions/${id}`)).threads[0].messages.at(-1).body;
 
-test('once Claude writes a file of another worktree of the repository, the poll, the tools and /review-local follow it, from a fresh state, until it writes elsewhere', async () => {
+test('once Claude writes a file of another worktree of the repository, the poll and the tools follow it, from a fresh state, until it writes elsewhere', async () => {
     const first = await session(['First']);
     const second = await session(['Second'], worktree(first.dir));
-    const claude = await mod(first.dir, { choice: second.dir });
+    const claude = await mod(first.dir);
     await claude.tool('list_open_threads');
 
     await claude.fire('tool.call', { tool: 'Edit', file_path: join(second.dir, 'a.txt'), old_string: '2', new_string: 'two' });
     await claude.fire('tool.call', { tool: 'Bash', command: `cd ${second.dir} && make` });
     await claude.poll();
     const replied = await claude.tool('reply_to_thread', { id: 1, body: 'Here' });
-    const opened = await claude.fire('command.run', { command: 'review-local', args: 'browser' });
 
     assert.deepEqual(replied, { result: 'Replied in thread 1' });
     assert.equal(await last(second.id), 'Here', 'a cd the shell did not keep leads nowhere');
     assert.equal(await last(first.id), 'First');
-    assert.match(opened.text, new RegExp(`/s/${second.id}#`));
     assert.deepEqual(claude.seen.submitted, [], 'a Send made before the move wakes nobody, as at the start of a Claude session');
 
     await claude.fire('tool.call', { tool: 'Write', file_path: join(first.dir, 'b.txt'), content: '' });
@@ -806,64 +816,116 @@ test('once Claude writes a file of another worktree of the repository, the poll,
     assert.equal(await last(first.id), 'Back');
 });
 
-test('/review-local asks which worktree to open when the mod follows another one than the session\'s, the session\'s first, follows the answer, and asks again once Claude moves the mod', async () => {
-    const first = await session(['First']);
-    const second = await session(['Second'], worktree(first.dir));
-    const claude = await mod(first.dir, { choice: first.dir });
-    const edit = () => claude.fire('tool.call', { tool: 'Edit', file_path: join(second.dir, 'a.txt'), old_string: '2', new_string: 'two' });
+test('/review-local in a repository of several worktrees asks where to open, then has Claude open the review on the worktree of the conversation, and opens nothing itself', async () => {
+    const first = await session([]);
+    const second = await session([], worktree(first.dir));
+    const claude = await mod(first.dir, { launcher: '/opt/bin/phpstorm', choice: 'PhpStorm' });
+    const branch = (dir: string) => git(dir, 'branch', '--show-current').trim();
 
-    const alone = await claude.fire('command.run', { command: 'review-local', args: 'browser' });
-    assert.deepEqual(claude.seen.asked, [], 'no question while the mod follows the session\'s worktree');
-    assert.match(alone.text, new RegExp(`/s/${first.id}#`));
+    const command = await claude.fire('command.run', { command: 'review-local', args: '' });
 
-    await edit();
-    const opened = await claude.fire('command.run', { command: 'review-local', args: 'browser' });
-    await claude.poll();
-    await claude.tool('reply_to_thread', { id: 1, body: 'Here' });
-    const again = await claude.fire('command.run', { command: 'review-local', args: 'browser' });
-
-    assert.deepEqual(claude.seen.asked, ['Which worktree to review?']);
-    assert.deepEqual(claude.seen.options, [[first.dir, second.dir]]);
-    assert.match(opened.text, new RegExp(`/s/${first.id}#`));
-    assert.match(again.text, new RegExp(`/s/${first.id}#`), 'the answer holds');
-    assert.equal(await last(first.id), 'Here', 'the mod follows the worktree opened: its tools write there');
-    assert.equal((await api('GET', `/api/sessions/${first.id}`)).claudeSession, true, 'its poll reads the worktree opened, whose review shows the Claude session');
-    assert.notEqual((await api('GET', `/api/sessions/${second.id}`)).claudeSession, true);
-    assert.equal(await last(second.id), 'Second');
-
-    await edit();
-    await claude.fire('command.run', { command: 'review-local', args: 'browser' });
-    assert.equal(claude.seen.asked.length, 2, 'a move of the mod asks again');
+    assert.deepEqual(claude.seen.asked, ['Where to open the review?']);
+    const text = openPrompt('phpstorm', [{ path: first.dir, branch: branch(first.dir) }, { path: second.dir, branch: branch(second.dir) }]);
+    assert.deepEqual(claude.seen.submitted, [text]);
+    assert.ok(text.includes(`\n- ${second.dir} (${branch(second.dir)})`), text);
+    assert.match(text, /open_review, where "phpstorm"/);
+    assert.match(text, /ask the user .*AskUserQuestion/);
+    assert.match(command.text, /Claude opens the review/);
+    assert.ok(!claude.seen.run.some(argv => argv.includes('/opt/bin/phpstorm')));
+    assert.equal((await api('GET', `/api/sessions/${first.id}`)).showRequestedAt, null);
 });
 
-test('/review-local keeps the worktree the mod follows when I pick it, without asking again, and opens nothing when the question is dismissed or the answer names neither worktree', async () => {
+test('/review-local in a repository of several worktrees submits nothing when the question is dismissed, and says when the prompt does not enter', async () => {
+    const first = await session([]);
+    worktree(first.dir);
+    const dismissed = await mod(first.dir, { launcher: '/opt/bin/phpstorm' });
+    const nothing = await dismissed.fire('command.run', { command: 'review-local', args: '' });
+
+    assert.deepEqual(dismissed.seen.submitted, []);
+    assert.match(nothing.text, /nothing opened/);
+
+    const dropped = await mod(first.dir);
+    dropped.answer({ drop: 'Esc' });
+    await dropped.fire('command.run', { command: 'review-local', args: 'browser' });
+    await dropped.settle();
+    assert.match(dropped.seen.log.join('\n'), /the review was not opened: Esc/);
+});
+
+test('/review-local does not count a worktree whose folder is gone', async () => {
+    const { dir, id } = await session([]);
+    vanish(worktree(dir));
+    const claude = await mod(dir);
+
+    const command = await claude.fire('command.run', { command: 'review-local', args: 'browser' });
+
+    assert.deepEqual(claude.seen.submitted, []);
+    assert.match(command.text, new RegExp(`/s/${id}#`));
+});
+
+test('open_review opens the review of the worktree Claude names, which the poll and the tools then follow, and shows the URL to the user alone', async () => {
     const first = await session(['First']);
     const second = await session(['Second'], worktree(first.dir));
-    const edit = (claude: Awaited<ReturnType<typeof mod>>) => claude.fire('tool.call', { tool: 'Edit', file_path: join(second.dir, 'a.txt'), old_string: '2', new_string: 'two' });
-    const picks = await mod(first.dir, { choice: second.dir });
-    await edit(picks);
+    mkdirSync(join(second.dir, 'src'));
+    const claude = await mod(first.dir, { launcher: '/opt/bin/phpstorm' });
 
-    const opened = await picks.fire('command.run', { command: 'review-local', args: 'browser' });
-    const again = await picks.fire('command.run', { command: 'review-local', args: 'browser' });
+    const opened = await claude.tool('open_review', { worktree: join(second.dir, 'src'), where: 'phpstorm' });
+    await claude.poll();
+    await claude.tool('reply_to_thread', { id: 1, body: 'Here' });
 
-    assert.match(opened.text, new RegExp(`/s/${second.id}#`));
-    assert.match(again.text, new RegExp(`/s/${second.id}#`));
-    assert.equal(picks.seen.asked.length, 1);
+    assert.deepEqual(claude.seen.asked, []);
+    assert.ok((await api('GET', `/api/sessions/${second.id}`)).showRequestedAt);
+    assert.ok(claude.seen.run.some(argv => argv.includes('/opt/bin/phpstorm') && argv.includes(second.dir)), JSON.stringify(claude.seen.run));
+    assert.equal(opened.result, `Opened the review of ${second.dir}`);
+    assert.match(claude.seen.log.join('\n'), new RegExp(`opened in PhpStorm, .*/s/${second.id}#token=`));
+    assert.equal(await last(second.id), 'Here');
+    assert.equal(await last(first.id), 'First');
+    assert.equal((await api('GET', `/api/sessions/${second.id}`)).claudeSession, true, 'its poll reads the worktree opened, whose review shows the Claude session');
+});
 
-    // Registered once the first is done: the module keeps one state.
-    const dismisses = await mod(first.dir);
-    await edit(dismisses);
-    const nothing = await dismisses.fire('command.run', { command: 'review-local', args: 'browser' });
+test('open_review without where asks the user, and a dismissed question opens nothing and leaves the review where it is', async () => {
+    const first = await session(['First']);
+    const second = await session(['Second'], worktree(first.dir));
+    const claude = await mod(first.dir, { launcher: '/opt/bin/phpstorm' });
 
-    assert.ok(!dismisses.seen.run.some(argv => argv.some(a => a.includes('/s/'))));
-    assert.match(nothing.text, /no worktree chosen/);
+    const dismissed = await claude.tool('open_review', { worktree: second.dir });
+    await claude.tool('reply_to_thread', { id: 1, body: 'Here' });
 
-    const elsewhere = await mod(first.dir, { choice: '/elsewhere' });
-    await edit(elsewhere);
-    const neither = await elsewhere.fire('command.run', { command: 'review-local', args: 'browser' });
+    assert.deepEqual(claude.seen.asked, ['Where to open the review?']);
+    assert.match(dismissed.deny, /nothing opened/);
+    assert.equal(await last(first.id), 'Here');
+    assert.ok(!claude.seen.run.some(argv => argv.includes('/opt/bin/phpstorm')));
+});
 
-    assert.ok(!elsewhere.seen.run.some(argv => argv.some(a => a.includes('/s/'))), 'an answer under Other that names neither worktree opens nothing');
-    assert.match(neither.text, /no worktree chosen/);
+test('open_review refuses a relative path, a folder out of any worktree and a subagent, and leaves the review where it is', async () => {
+    const first = await session(['First']);
+    const second = await session([], worktree(first.dir));
+    const claude = await mod(first.dir);
+
+    const relative = await claude.tool('open_review', { worktree: 'src', where: 'browser' });
+    const outside = await claude.tool('open_review', { worktree: tmpdir(), where: 'browser' });
+    const gone = await claude.tool('open_review', { worktree: join(first.dir, 'gone'), where: 'browser' });
+    const subagent = await claude.tool('open_review', { worktree: second.dir, where: 'browser', agentId: 'a1' });
+    await claude.tool('reply_to_thread', { id: 1, body: 'Here' });
+
+    assert.match(relative.deny, /absolute path/);
+    assert.match(outside.deny, /not in a git worktree/);
+    assert.match(gone.deny, /not in a git worktree/);
+    assert.match(subagent.deny, /main conversation/);
+    assert.equal(await last(first.id), 'Here');
+});
+
+test('the prompt of /review-local carries no thread of the worktree the mod follows, and leaves those of the worktree opened to the next prompt', async () => {
+    const first = await session(['First']);
+    const second = await session(['Second'], worktree(first.dir));
+    const claude = await mod(first.dir);
+
+    await claude.fire('command.run', { command: 'review-local', args: 'browser' });
+    const ours = await claude.fire('prompt.submit', { text: claude.seen.submitted[0], origin: { kind: 'plugin', name: 'local-reviews' } });
+    await claude.tool('open_review', { worktree: second.dir, where: 'browser' });
+    const typed = await claude.fire('prompt.submit', { text: 'Hello', origin: { kind: 'composer' } });
+
+    assert.equal(ours.context, undefined);
+    assert.deepEqual(typed.context, [prompt(second.dir, 1)]);
 });
 
 test('while a fork answers, a write of the main loop in another worktree of the repository leaves the review where the fork answers', async () => {
@@ -955,23 +1017,6 @@ test('a write of a file ignored in another worktree of the repository leaves the
 
     assert.equal(await last(feature.id), 'Here');
     assert.equal(await last(main.id), 'There');
-});
-
-test('/review-local only asks which worktree to open after a write that moves the review: neither one through a symlink of the session\'s worktree nor one of a file ignored in the other asks', async () => {
-    const { main, feature } = await notes();
-    const claude = await mod(feature.dir, { choice: feature.dir });
-    const review = () => claude.fire('command.run', { command: 'review-local', args: 'browser' });
-
-    await claude.fire('tool.call', { tool: 'Edit', file_path: join(feature.dir, 'shared', 'x.md'), old_string: 'x', new_string: 'y' });
-    await claude.fire('tool.call', { tool: 'Edit', file_path: join(main.dir, 'notes', 'x.md'), old_string: 'x', new_string: 'y' });
-    const quiet = await review();
-    assert.deepEqual(claude.seen.asked, []);
-    assert.match(quiet.text, new RegExp(`/s/${feature.id}#`));
-
-    await claude.fire('tool.call', { tool: 'Write', file_path: join(main.dir, 'b.txt'), content: '' });
-    const asked = await review();
-    assert.deepEqual(claude.seen.options, [[feature.dir, main.dir]]);
-    assert.match(asked.text, new RegExp(`/s/${feature.id}#`));
 });
 
 test('a write in a worktree that lies inside the followed one moves the review there', async () => {
@@ -1239,7 +1284,7 @@ test('a corrupt endpoint file is no server: the mod still registers its tools, a
     await until(() => launches(claude).length);
 
     assert.deepEqual(launches(claude), [LAUNCH]);
-    assert.equal(claude.seen.tools.length, 3);
+    assert.equal(claude.seen.tools.length, 4);
 });
 
 test('a launch of an earlier registration of the module neither probes nor adopts the endpoint it reads once the module registered again', async () => {

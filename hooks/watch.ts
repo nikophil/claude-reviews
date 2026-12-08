@@ -50,6 +50,14 @@ export function forkPrompt(worktree: string, waiting: number, readonly = 0): str
         + 'Do not go on with its task, and do not edit the files it is working on: when a thread asks for a change there, say so in the thread instead.');
 }
 
+/** The prompt of /review-local in a repository of several worktrees: the conversation says which one to review, better than where Claude last wrote. */
+export function openPrompt(where: string, worktrees: { path: string; branch?: string }[]): string {
+    return `claude-reviews: the user typed /review-local. Open the review with open_review, where "${where}", on the worktree of the change this conversation is about: `
+        + 'the one you last worked on or discussed with the user, which may not be the one this Claude session started in. '
+        + 'If several could be meant, or if the conversation does not tell, ask the user which one with AskUserQuestion first: never guess. '
+        + `Do nothing else, and answer in one line.\n\nThe worktrees of the repository:${worktrees.map(({ path, branch }) => `\n- ${path} (${branch ?? 'detached HEAD'})`).join('')}`;
+}
+
 /** The status line: the threads waiting for Claude, and what a drop holds, a wake, a relaunch or a review message; undefined when nothing waits. */
 export function status(watch: Watch): string | undefined {
     const what = watch.owed ?? (watch.review && 'review message');
