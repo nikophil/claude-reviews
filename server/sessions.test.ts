@@ -747,6 +747,19 @@ test('an upstream of another name is not the remote branch: origin/<branch> is, 
     assert.deepEqual(listed.slice(4), [{ ref: 'refs/remotes/origin/mine', name: 'origin/mine (remote branch)' }]);
 });
 
+test('an upstream whose name only ends with the name of the branch is not the remote branch', async () => {
+    const dir = branches();
+    git(dir, 'remote', 'add', 'origin', 'git@github.com:me/app.git');
+    git(dir, 'update-ref', 'refs/remotes/origin/old/mine', 'HEAD~2');
+    git(dir, 'update-ref', 'refs/remotes/origin/mine', 'HEAD~1');
+    git(dir, 'branch', '-q', '--set-upstream-to', 'origin/old/mine');
+    const { id } = (await api('POST', '/api/sessions', { worktree: dir })).body;
+
+    const listed = (await api('GET', `/api/sessions/${id}/bases`)).body;
+
+    assert.deepEqual(listed.slice(4), [{ ref: 'refs/remotes/origin/mine', name: 'origin/mine (remote branch)' }]);
+});
+
 test('the diff Since my last review shows only what changed after the Send', async () => {
     const dir = repo({ 'a.txt': 'a\n', 'b.txt': 'b\n' });
     write(dir, { 'a.txt': 'sent\n' });

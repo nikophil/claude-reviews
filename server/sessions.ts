@@ -286,14 +286,13 @@ type Base = { ref: string; name: string; disabled?: boolean };
  */
 export async function bases(session: Session): Promise<Base[]> {
     const list: Base[] = [{ ref: 'HEAD', name: 'Uncommitted changes' }, { ref: 'last-review', name: 'Since my last review', disabled: session.sends === 0 }];
-    const [lines, branch, origin, prs, remotes, upstream] = await Promise.all([
-        // Each line: "*" on the checked-out branch, the ref, then its commits not in HEAD and HEAD's commits not in it, past their merge-base.
-        git(session.worktree, ['for-each-ref', '--format=%(HEAD) %(refname) %(ahead-behind:HEAD)', 'refs/heads/', 'refs/remotes/']).catch(() => ''),
+    const [lines, branch, origin, prs, remotes] = await Promise.all([
+        // Each line: "*" on the checked-out branch, the ref, its commits not in HEAD and HEAD's commits not in it, past their merge-base, then its upstream and the remote of it.
+        git(session.worktree, ['for-each-ref', '--format=%(HEAD) %(refname) %(ahead-behind:HEAD) %(upstream) %(upstream:remotename)', 'refs/heads/', 'refs/remotes/']).catch(() => ''),
         git(session.worktree, ['symbolic-ref', '--short', '-q', 'HEAD']).then(name => name.trim(), () => ''),
         git(session.worktree, ['symbolic-ref', '-q', 'refs/remotes/origin/HEAD']).then(ref => ref.trim(), () => ''),
         openPulls(session.worktree),
         git(session.worktree, ['remote', '-v']).catch(() => ''),
-        git(session.worktree, ['rev-parse', '--symbolic-full-name', '@{upstream}']).then(ref => ref.trim(), () => ''),
     ]);
     const refs = lines.split('\n').filter(line => line.startsWith('  ')).map(line => line.slice(2).split(' '))
         .filter(([ref]) => !ref.endsWith('/HEAD'))
@@ -317,8 +316,9 @@ export async function bases(session: Session): Promise<Base[]> {
     if (baseRef && baseName !== defaultName) list.push({ ref: baseRef, name: `${baseName} (base branch)` });
     // The branch where it was pushed, to review the commits made since: its upstream of the same name, else origin/<branch>.
     // A branch made from origin/main or origin/develop has it as upstream, which is the default or the base branch, not where it was pushed.
-    const pushed = [upstream, `refs/remotes/origin/${branch}`]
-        .find(ref => ref.startsWith('refs/remotes/') && ref.endsWith(`/${branch}`) && ref !== origin && has(ref) && !list.some(base => base.ref === ref));
+    const [, , , , upstream, remote] = lines.split('\n').find(line => line.startsWith('* '))?.split(' ') ?? [];
+    const pushed = [upstream === `refs/remotes/${remote}/${branch}` ? upstream : '', `refs/remotes/origin/${branch}`]
+        .find(ref => ref && ref !== origin && has(ref) && !list.some(base => base.ref === ref));
     if (pushed) list.push({ ref: pushed, name: `${name(pushed)} (remote branch)` });
     // A branch chosen before, which the base branch no longer names, stays on show while the diff is against it.
     if (session.base?.startsWith('refs/') && has(session.base) && !list.some(base => base.ref === session.base)) list.push({ ref: session.base, name: name(session.base) });
