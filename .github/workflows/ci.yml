@@ -62,3 +62,8 @@ jobs:
         run: mkdir -p ~/.cache/claude-reviews && curl -sSfL https://github.com/gitpod-io/openvscode-server/releases/download/openvscode-server-v1.109.5/openvscode-server-v1.109.5-linux-x64.tar.gz | tar xz -C ~/.cache/claude-reviews
       - run: npx playwright install --with-deps chromium
       - run: npm run test:vscode
+      - if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: vscode-ui-test
+          path: test-results

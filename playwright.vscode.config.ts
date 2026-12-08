@@ -24,7 +24,7 @@ export default defineConfig({
     // One openvscode-server, whose window each test opens on a worktree of its own.
     workers: 1,
     timeout: 60_000,
-    use: { baseURL: `http://127.0.0.1:${port}`, viewport: { width: 1400, height: 900 }, screenshot: 'only-on-failure' },
+    use: { baseURL: `http://127.0.0.1:${port}`, viewport: { width: 1400, height: 900 }, screenshot: 'only-on-failure', trace: 'retain-on-failure' },
     projects: [{ name: 'chromium', use: { browserName: 'chromium' } }],
     webServer: [
         {
