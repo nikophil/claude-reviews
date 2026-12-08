@@ -680,6 +680,45 @@ test('without gh, the base branch is the nearest local branch, is the default br
     assert.deepEqual(none.slice(2), [{ ref: 'origin/HEAD', name: 'main (default branch)' }]);
 });
 
+test('the branch pushed to origin is a base, which shows only the commits made locally since the push', async () => {
+    const dir = branches();
+    git(dir, 'update-ref', 'refs/remotes/origin/mine', 'HEAD~1');
+    const { id } = (await api('POST', '/api/sessions', { worktree: dir })).body;
+
+    const listed = (await api('GET', `/api/sessions/${id}/bases`)).body;
+    const chosen = await api('POST', `/api/sessions/${id}/base`, { base: 'refs/remotes/origin/mine' });
+    const shown = (await api('GET', `/api/sessions/${id}/diff`)).body;
+
+    assert.deepEqual(listed.slice(2), [
+        { ref: 'origin/HEAD', name: 'main (default branch)' },
+        { ref: 'refs/heads/near', name: 'near (base branch)' },
+        { ref: 'refs/remotes/origin/mine', name: 'origin/mine (remote branch)' },
+    ]);
+    assert.equal(chosen.status, 200);
+    assert.deepEqual(shown.files.map((file: any) => file.path), ['d.txt']);
+});
+
+test('the remote branch is the upstream of the branch, on any remote, and the default branch is not offered twice', async () => {
+    const dir = branches();
+    git(dir, 'update-ref', 'refs/remotes/origin/mine', 'HEAD');
+    git(dir, 'remote', 'add', 'fork', 'git@github.com:me/app.git');
+    git(dir, 'update-ref', 'refs/remotes/fork/mine', 'HEAD~1');
+    git(dir, 'branch', '-q', '--set-upstream-to', 'fork/mine');
+    const onDefault = branches();
+    git(onDefault, 'branch', '-m', 'mine', 'main');
+    git(onDefault, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+    git(onDefault, 'remote', 'add', 'origin', 'git@github.com:me/app.git');
+    git(onDefault, 'branch', '-q', '--set-upstream-to', 'origin/main');
+    const { id } = (await api('POST', '/api/sessions', { worktree: dir })).body;
+    const { id: main } = (await api('POST', '/api/sessions', { worktree: onDefault })).body;
+
+    const listed = (await api('GET', `/api/sessions/${id}/bases`)).body;
+    const none = (await api('GET', `/api/sessions/${main}/bases`)).body;
+
+    assert.deepEqual(listed.slice(4), [{ ref: 'refs/remotes/fork/mine', name: 'fork/mine (remote branch)' }]);
+    assert.deepEqual(none.slice(2), [{ ref: 'origin/HEAD', name: 'main (default branch)' }]);
+});
+
 test('the diff Since my last review shows only what changed after the Send', async () => {
     const dir = repo({ 'a.txt': 'a\n', 'b.txt': 'b\n' });
     write(dir, { 'a.txt': 'sent\n' });

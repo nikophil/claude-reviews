@@ -19,7 +19,7 @@ The project's context and decisions are in [BRIEF.md](BRIEF.md), its vocabulary 
 ![The Files changed page: the file tree, the diff, a thread where Claude replied, and the conversations menu](docs/images/files-changed.png)
 
 - Review the diff of the worktree, uncommitted changes and untracked files included, against a base of your choice:
-  HEAD, the code of my last Send, the default branch or the base branch.
+  HEAD, the code of my last Send, the default branch, the base branch, or the remote branch to see the commits not pushed yet.
 - Open a thread on a line, a range (Shift+click) or a whole file, with a message in markdown.
 - Propose a change with a `suggestion` block: Claude applies it when it reads the thread.
 - Send my messages with Send, which wakes the Claude session of the worktree, even an idle one, with a review message for the whole Send if I want,

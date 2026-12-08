@@ -279,20 +279,21 @@ function openPulls(worktree: string): Promise<Pull[]> {
 type Base = { ref: string; name: string; disabled?: boolean };
 
 /**
- * The bases of the selector, in its order: Uncommitted changes, Since my last review, the default branch and the base branch,
+ * The bases of the selector, in its order: Uncommitted changes, Since my last review, the default branch, the base branch and the remote branch,
  * then the branch of the session's base when none of them is it.
  * The base branch is the base of the branch's pull request, else the nearest local branch, none on the default branch;
  * a pull request from a fork is the branch's when a remote of the fork's owner has the branch.
  */
 export async function bases(session: Session): Promise<Base[]> {
     const list: Base[] = [{ ref: 'HEAD', name: 'Uncommitted changes' }, { ref: 'last-review', name: 'Since my last review', disabled: session.sends === 0 }];
-    const [lines, branch, origin, prs, remotes] = await Promise.all([
+    const [lines, branch, origin, prs, remotes, upstream] = await Promise.all([
         // Each line: "*" on the checked-out branch, the ref, then its commits not in HEAD and HEAD's commits not in it, past their merge-base.
         git(session.worktree, ['for-each-ref', '--format=%(HEAD) %(refname) %(ahead-behind:HEAD)', 'refs/heads/', 'refs/remotes/']).catch(() => ''),
         git(session.worktree, ['symbolic-ref', '--short', '-q', 'HEAD']).then(name => name.trim(), () => ''),
         git(session.worktree, ['symbolic-ref', '-q', 'refs/remotes/origin/HEAD']).then(ref => ref.trim(), () => ''),
         openPulls(session.worktree),
         git(session.worktree, ['remote', '-v']).catch(() => ''),
+        git(session.worktree, ['rev-parse', '--symbolic-full-name', '@{upstream}']).then(ref => ref.trim(), () => ''),
     ]);
     const refs = lines.split('\n').filter(line => line.startsWith('  ')).map(line => line.slice(2).split(' '))
         .filter(([ref]) => !ref.endsWith('/HEAD'))
@@ -314,6 +315,9 @@ export async function bases(session: Session): Promise<Base[]> {
     const baseName = mine ? mine.baseRefName : baseRef && name(baseRef);
     if (origin) list.push({ ref: 'origin/HEAD', name: `${defaultName} (${baseName === defaultName ? 'default and base branch' : 'default branch'})` });
     if (baseRef && baseName !== defaultName) list.push({ ref: baseRef, name: `${baseName} (base branch)` });
+    // The branch where it was pushed, to review the commits made since: its upstream, else origin/<branch>; the default branch already is origin/HEAD.
+    const pushed = [upstream, `refs/remotes/origin/${branch}`].find(ref => ref.startsWith('refs/remotes/') && has(ref));
+    if (pushed && pushed !== origin) list.push({ ref: pushed, name: `${name(pushed)} (remote branch)` });
     // A branch chosen before, which the base branch no longer names, stays on show while the diff is against it.
     if (session.base?.startsWith('refs/') && has(session.base) && !list.some(base => base.ref === session.base)) list.push({ ref: session.base, name: name(session.base) });
     return list;
