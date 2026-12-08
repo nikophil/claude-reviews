@@ -315,9 +315,11 @@ export async function bases(session: Session): Promise<Base[]> {
     const baseName = mine ? mine.baseRefName : baseRef && name(baseRef);
     if (origin) list.push({ ref: 'origin/HEAD', name: `${defaultName} (${baseName === defaultName ? 'default and base branch' : 'default branch'})` });
     if (baseRef && baseName !== defaultName) list.push({ ref: baseRef, name: `${baseName} (base branch)` });
-    // The branch where it was pushed, to review the commits made since: its upstream, else origin/<branch>; the default branch already is origin/HEAD.
-    const pushed = [upstream, `refs/remotes/origin/${branch}`].find(ref => ref.startsWith('refs/remotes/') && has(ref));
-    if (pushed && pushed !== origin) list.push({ ref: pushed, name: `${name(pushed)} (remote branch)` });
+    // The branch where it was pushed, to review the commits made since: its upstream of the same name, else origin/<branch>.
+    // A branch made from origin/main or origin/develop has it as upstream, which is the default or the base branch, not where it was pushed.
+    const pushed = [upstream, `refs/remotes/origin/${branch}`]
+        .find(ref => ref.startsWith('refs/remotes/') && ref.endsWith(`/${branch}`) && ref !== origin && has(ref) && !list.some(base => base.ref === ref));
+    if (pushed) list.push({ ref: pushed, name: `${name(pushed)} (remote branch)` });
     // A branch chosen before, which the base branch no longer names, stays on show while the diff is against it.
     if (session.base?.startsWith('refs/') && has(session.base) && !list.some(base => base.ref === session.base)) list.push({ ref: session.base, name: name(session.base) });
     return list;
