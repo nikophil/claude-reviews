@@ -198,3 +198,21 @@ test('a slow change of base shows no banner while its diff loads', async ({ page
     // Checked once, before the diff loads: a retried check would pass once it loaded.
     expect(await banner(page).isVisible()).toBe(false);
 });
+
+test('the remote branch shows the commits made since the push', async ({ page }) => {
+    const dir = repo({ 'a.txt': 'a\n' });
+    git(dir, 'checkout', '-qb', 'feature');
+    write(dir, { 'pushed.txt': 'pushed\n' });
+    git(dir, 'add', '-A');
+    git(dir, 'commit', '-qm', 'pushed');
+    git(dir, 'update-ref', 'refs/remotes/origin/feature', 'HEAD');
+    write(dir, { 'local.txt': 'local\n' });
+    git(dir, 'add', '-A');
+    git(dir, 'commit', '-qm', 'local');
+    await open(page, dir);
+
+    await base(page).selectOption({ label: 'origin/feature (remote branch)' });
+
+    await expect(page.locator('section[data-path="local.txt"]')).toBeVisible();
+    await expect(page.locator('section[data-path="pushed.txt"]')).toHaveCount(0);
+});

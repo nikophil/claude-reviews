@@ -40,7 +40,7 @@ The review that closes a session, which then becomes read-only; it sends nothing
 
 **Base**:
 What a session compares the working tree to, chosen in the UI:
-the uncommitted changes (HEAD), the Snapshot of my last Send, the default branch or the base branch.
+the uncommitted changes (HEAD), the Snapshot of my last Send, the default branch, the base branch or the remote branch, where the branch was pushed.
 The diff always goes up to the working tree, uncommitted changes included.
 _Avoid_: per-turn views
 
