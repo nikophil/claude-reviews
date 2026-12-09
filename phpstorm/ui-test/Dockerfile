@@ -7,4 +7,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 # The named volume takes this directory on its first use: any user of the host writes there.
 RUN mkdir -m 1777 /cache
-ENV HOME=/cache/home GRADLE_USER_HOME=/cache/gradle
+# HOME outside the volume, new in each container of `docker compose run --rm`: PhpStorm keeps its trial there (~/.java/.userPrefs/jetbrains),
+# which a cached HOME would age run after run, until the trial shows its modal "It's been N days since you started evaluating".
+RUN mkdir -m 1777 /home/test
+ENV HOME=/home/test GRADLE_USER_HOME=/cache/gradle
