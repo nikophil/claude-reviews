@@ -33,7 +33,6 @@ jobs:
           path: ${{ runner.temp }}/phpstorm-cache
           key: phpstorm-${{ hashFiles('phpstorm/ui-test/run.sh', 'phpstorm/ui-test/build.gradle.kts') }}
       - run: mkdir -p "$RUNNER_TEMP/phpstorm-cache"
-      - run: find "$RUNNER_TEMP/phpstorm-cache/home" -maxdepth 6 -not -path '*/.gradle/*' -printf '%TY-%Tm-%Td %TH:%TM %s %p\n' | sort -k3 | head -80 || true
       - run: npm run test:phpstorm
         env:
           PHPSTORM_CACHE: ${{ runner.temp }}/phpstorm-cache
