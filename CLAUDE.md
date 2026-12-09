@@ -231,8 +231,11 @@ The server serves the UI and a JSON API, for the UI and the mod.
 - `/review-local phpstorm`, `/review-local vscode` or `/review-local browser` opens the session in PhpStorm, VS Code or the browser;
   without an argument, it asks where through `$.ui.ask` among the IDEs whose launcher it finds (`phpstorm` from the `PATH`, otherwise the JetBrains Toolbox script; `code` from the `PATH`) and the browser, the browser without a question if it finds none;
   an IDE without a launcher opens the browser and says so. The launchers and the browser start from the root of the plugin, detached by `nohup`.
-- When the worktree the mod follows, moved only by the writes and the `cd` above, is not the one of `$.session.root()`, `/review-local` first asks through `$.ui.ask` which one to open, the latter first, before where:
-  the mod then follows the worktree chosen, so that the poll, the tools and the wake go there, and the answer holds until Claude moves the mod again; a dismissed question, or an answer under Other that names neither worktree, opens nothing.
+- In a repository of several worktrees (`git worktree list`, without the bare and prunable ones), Claude chooses the one to review, whatever worktree the mod follows, which a resumed Claude session starts again from its root:
+  once it knows where to open, `/review-local` submits, never awaited, a prompt that lists the worktrees and asks Claude to call `open_review` on the one of the change the conversation is about, or to ask me first through `AskUserQuestion` when it cannot tell.
+  That prompt carries no thread waiting, and waits for the end of the turn under way; a prompt dropped or refused is said through `$.ui.log`. With a single worktree, `/review-local` opens it at once, without a turn.
+- `open_review({ worktree, where })` opens the session of the worktree that holds this absolute path, and the mod then follows it, so that the poll, the tools and the wake go there;
+  without `where`, it asks me as `/review-local` does, and a dismissed question opens nothing. A subagent is refused. The URL, which carries the token, goes to `$.ui.log`, which the model does not read.
 - In an SSH session (`SSH_CONNECTION`, `SSH_CLIENT` or `SSH_TTY`), it does not start a browser and only displays the URL:
   no browser runs on this machine, and the argv of the launcher would show the token to any account (`/proc/<pid>/cmdline`, `ps`).
 - For an IDE, it calls `POST /show`, then runs its launcher on the worktree; the VS Code extension activates its view when `showRequestedAt` changes and is less than 30 s old.

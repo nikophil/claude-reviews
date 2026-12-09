@@ -1,5 +1,5 @@
 import type { EngineInterface, Register } from 'claude-code';
-import { delivered, due, forked, forkEnded, forking, forkPrompt, forks, greet, idle, inside, listeners, look, notified, prompt, resumed, sending, start, status, submitted, touched, turnEnded, turnStarted, type Seen, type Watch } from './watch.ts';
+import { delivered, due, forked, forkEnded, forking, forkPrompt, forks, greet, idle, inside, listeners, look, notified, openPrompt, prompt, resumed, sending, start, status, submitted, touched, turnEnded, turnStarted, type Seen, type Watch } from './watch.ts';
 
 type Thread = { id: number; status: string | null; readonly?: boolean; anchor: any; at?: { start: number; end: number } | null; messages: { author: string; body: string; date: string | null; review?: number }[] };
 type Session = { id: string; sends: number; reanchoredOn?: { base: string; tree: string }; reviews?: { review: number; body: string; readonly: boolean }[]; threads: Thread[] };
@@ -45,6 +45,19 @@ const TOOLS = [
             required: ['file', 'side', 'body'],
         },
     },
+    {
+        name: 'open_review',
+        description: 'Opens the claude-reviews review of a worktree for the user, only when the user or a prompt of claude-reviews asks to open it. '
+            + 'Name the worktree of the change the conversation is about; if several could be meant, ask the user first. The other claude-reviews tools then read and write the threads of that worktree.',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                worktree: { type: 'string', description: 'The absolute path of the worktree' },
+                where: { type: 'string', enum: ['phpstorm', 'vscode', 'browser'], description: 'Where to open it; leave it out unless the user or the prompt says where: the user is then asked' },
+            },
+            required: ['worktree'],
+        },
+    },
 ];
 
 let base = '';
@@ -61,8 +74,6 @@ type Place = { worktree: string | undefined; session: string | undefined };
 let main: Place = { worktree: undefined, session: undefined };
 /** The place of each fork, by agentId: its tools answer there, wherever the main loop goes meanwhile; kept after its end, as a fork resumed by SendMessage answers there still. */
 let pins = new Map<string, Place>();
-/** Whether /review-local asked which worktree to open since the mod last moved: the answer holds until Claude moves it again. */
-let picked = false;
 /** The repository of the worktree (its common dir): Claude writing in another repository leaves the review where it is. */
 let common: string | undefined;
 /** The shell's directory at the last call of the main loop: a Bash call that changes it is a cd the shell kept. */
@@ -70,6 +81,8 @@ let shell = '';
 let watch = start;
 /** Whether the first prompt of the Claude session entered, with the threads waiting for Claude. */
 let greeted = false;
+/** The last prompt of /review-local: a prompt of the mod, but no wake. */
+let opening: string | undefined;
 /** The status line on screen, undefined for none. */
 let shown: string | undefined;
 /** This account's uid, from `id -u`; '' when unknown, undefined before the first look. */
@@ -177,7 +190,7 @@ const here = (e: { agentId?: string }) => pins.get(e.agentId ?? '') ?? main;
 /** Moves to the worktree `next`: another worktree starts afresh, as a Claude session starting there. */
 function enter(next: { top: string; common: string } | undefined): void {
     if (next?.top === main.worktree) return;
-    [main, common, greeted, picked] = [{ worktree: next?.top, session: undefined }, next?.common, false, false];
+    [main, common, greeted] = [{ worktree: next?.top, session: undefined }, next?.common, false];
     // The turn running goes on in the other worktree: a Send there still goes to a fork, after the one running, one at a time.
     watch = { ...start, busy: watch.busy, forking: watch.forking };
 }
@@ -206,6 +219,14 @@ async function follow($: EngineInterface): Promise<void> {
     if (now === root) return;
     root = now;
     enter(await top($, now));
+}
+
+/** The worktrees of the repository whose folder exists, none out of a worktree. */
+async function worktrees($: EngineInterface): Promise<{ path: string; branch?: string }[]> {
+    if (!main.worktree) return [];
+    const { stdout } = await $.process.run(['git', 'worktree', 'list', '--porcelain'], { cwd: main.worktree });
+    return stdout.trim().split('\n\n').map(entry => entry.split('\n')).filter(lines => !lines.some(line => /^(bare|prunable)\b/.test(line)))
+        .map(lines => ({ path: lines[0].slice('worktree '.length), branch: lines.find(line => line.startsWith('branch '))?.slice('branch refs/heads/'.length) }));
 }
 
 /** The open session of the worktree, null when the server says it has none or out of a worktree, or why the server did not say. */
@@ -373,6 +394,38 @@ async function openThread($: EngineInterface, at: Place, input: { file: string; 
     return { deny: 'unreachable' };
 }
 
+/** Where to open the review, phpstorm, vscode or browser: `arg`, else the user's answer, '' when dismissed or none of them; the browser without a question when no IDE is found. */
+async function place($: EngineInterface, arg: string): Promise<string> {
+    if (arg) return arg === 'phpstorm' || arg === 'vscode' ? arg : 'browser';
+    const ides = [await phpstorm($) && 'PhpStorm', await vscode($) && 'VS Code'].filter(name => name);
+    if (!ides.length) return 'browser';
+    // A label, or the text typed under Other, in any case.
+    const answer = (await $.ui.ask('Where to open the review?', { options: [...ides, 'Browser'], header: 'Review' }).catch(() => '')).toLowerCase().replace(/\s/g, '');
+    return ['phpstorm', 'vscode', 'browser'].includes(answer) ? answer : '';
+}
+
+/** Opens the session of the worktree of `at` in `where`, nowhere when empty: the text that gives its URL, or the error of the server. */
+async function open($: EngineInterface, at: Place, where: string): Promise<{ text: string; error?: undefined } | { error: string; text?: undefined }> {
+    const opened = await api($, 'POST', '/api/sessions', { worktree: at.worktree });
+    if (opened.status !== 200) return { error: opened.body.error };
+    const session = at.session = opened.body.id as string;
+    // The token lets the browser authenticate; it rides in the fragment, which no request carries, and the UI drops it from the address bar.
+    const url = `${base}/s/${session}#token=${token}`;
+    const ide = where === 'phpstorm' ? { name: 'PhpStorm', launcher: await phpstorm($) } : where === 'vscode' ? { name: 'VS Code', launcher: await vscode($) } : undefined;
+    if (ide?.launcher) {
+        // The request first: the IDE shows the review at its first poll, even in a project the launcher is opening.
+        const shown = await api($, 'POST', `/api/sessions/${session}/show`, {});
+        if (shown.status !== 200) return { error: shown.body.error };
+        await detach($, [ide.launcher, at.worktree!]);
+        return { text: `claude-reviews: opened in ${ide.name}, ${url}` };
+    }
+    // Over SSH no browser runs on this machine, and a launcher's argv would show the token to every account (/proc/<pid>/cmdline, ps): the URL is only printed.
+    const ssh = !!(await $.env.get('SSH_CONNECTION') || await $.env.get('SSH_CLIENT') || await $.env.get('SSH_TTY'));
+    // The browser, also for an IDE without its launcher.
+    if (!ssh && where) await detach($, ['/bin/sh', '-c', 'if command -v xdg-open >/dev/null 2>&1; then xdg-open "$1"; else open "$1"; fi', 'claude-reviews', url]);
+    return { text: ide ? `claude-reviews: ${ide.name} launcher not found, opened in the browser, ${url}` : `claude-reviews: ${url}` };
+}
+
 /** A diff hunk as unified diff text, as the model reads diffs; null for an Anchor out of the diff. */
 function excerpt(hunk: { header: string; lines: { type: 'context' | 'add' | 'del' | 'note'; text: string }[] } | null): string | null {
     return hunk && [hunk.header, ...hunk.lines.map(line => ({ context: ' ', add: '+', del: '-', note: '\\ ' })[line.type] + line.text)].join('\n');
@@ -381,7 +434,7 @@ function excerpt(hunk: { header: string; lines: { type: 'context' | 'add' | 'del
 // ponytail: the matchers spell the plugin's name, local-reviews; renaming the plugin means renaming them.
 export const register: Register = on => {
     // Each register starts afresh, as a reloaded module does: the node tests register it several times.
-    [base, token, root, main, pins, common, shell, watch, greeted, shown, uid, blocked, picked] = ['', '', undefined, { worktree: undefined, session: undefined }, new Map(), undefined, '', start, false, undefined, undefined, new Set(), false];
+    [base, token, root, main, pins, common, shell, watch, greeted, shown, uid, blocked, opening] = ['', '', undefined, { worktree: undefined, session: undefined }, new Map(), undefined, '', start, false, undefined, undefined, new Set(), undefined];
     [starting, failedAt, reported] = [undefined, -Infinity, undefined];
     registered++;
 
@@ -437,7 +490,8 @@ export const register: Register = on => {
     // and cc-plugin-sec-default passes it by on Team and Enterprise accounts.
     on('prompt.submit', async ($, e, next) => {
         await follow($);
-        if (!main.worktree) return next(e);
+        // The prompt of /review-local carries no thread: those of the worktree it opens wait for the next prompt.
+        if (!main.worktree || e.text === opening) return next(e);
         const ours = e.origin.kind === 'plugin' && e.origin.name === $.plugin.name;
         if (ours) greeted = true;
         else apply($, resumed(watch));
@@ -540,43 +594,36 @@ export const register: Register = on => {
         return openThread($, here(e), e);
     });
 
+    on('tool.call', { tool: 'mcp__local-reviews__open_review' }, async ($, e: any) => {
+        if (e.agentId !== undefined) return { deny: 'Only the main conversation opens a review' };
+        if (typeof e.worktree !== 'string' || !e.worktree.startsWith('/')) return { deny: 'worktree must be the absolute path of a worktree' };
+        await follow($);
+        const found = await top($, e.worktree);
+        if (!found) return { deny: `${e.worktree} is not in a git worktree` };
+        const where = await place($, e.where ?? '');
+        if (!where) return { deny: 'The user dismissed the question: nothing opened' };
+        // The poll, the tools and the wake follow the worktree opened, or its review would say no Claude session runs there.
+        enter(found);
+        const { error, text } = await open($, main, where);
+        if (error) return { deny: error };
+        // The URL carries the token: for the user, not for the model.
+        $.ui.log(text!);
+        return { result: `Opened the review of ${found.top}` };
+    });
+
     on('command.run', { command: 'review-local' }, async ($, e) => {
         await follow($);
-        // Claude may have moved the mod to another worktree of the repository than the session's, without being asked to.
-        const own = main.worktree && (await top($, root!))?.top;
-        if (own && own !== main.worktree && !picked) {
-            const options = [own, main.worktree!];
-            const chosen = (await $.ui.ask('Which worktree to review?', { options, header: 'Review' }).catch(() => '')).trim();
-            const next = options.find(option => option === chosen);
-            if (!next) return { text: 'claude-reviews: no worktree chosen' };
-            // The poll, the tools and the wake follow the worktree opened, or its review would say no Claude session runs there.
-            enter(await top($, next));
-            picked = true;
+        const where = await place($, e.args.trim().toLowerCase());
+        const all = await worktrees($);
+        if (all.length < 2) {
+            const { error, text } = await open($, main, where);
+            return { text: text ?? `claude-reviews: ${error}` };
         }
-        const at = main;
-        const opened = await api($, 'POST', '/api/sessions', { worktree: at.worktree });
-        if (opened.status !== 200) return { text: `claude-reviews: ${opened.body.error}` };
-        const session = at.session = opened.body.id as string;
-        // The token lets the browser authenticate; it rides in the fragment, which no request carries, and the UI drops it from the address bar.
-        const url = `${base}/s/${session}#token=${token}`;
-        const arg = e.args.trim().toLowerCase();
-        const ides = arg === 'browser' ? [] : [{ name: 'PhpStorm', arg: 'phpstorm', launcher: await phpstorm($) }, { name: 'VS Code', arg: 'vscode', launcher: await vscode($) }];
-        const found = ides.filter(ide => ide.launcher);
-        const asked = !arg && found.length > 0;
-        // A label, or the text typed under Other, in any case.
-        const where = asked ? (await $.ui.ask('Where to open the review?', { options: [...found.map(ide => ide.name), 'Browser'], header: 'Review' }).catch(() => '')).trim().toLowerCase() : arg;
-        const ide = ides.find(ide => where === ide.arg || where === ide.name.toLowerCase());
-        if (ide?.launcher) {
-            // The request first: the IDE shows the review at its first poll, even in a project the launcher is opening.
-            const shown = await api($, 'POST', `/api/sessions/${session}/show`, {});
-            if (shown.status !== 200) return { text: `claude-reviews: ${shown.body.error}` };
-            await detach($, [ide.launcher, at.worktree!]);
-            return { text: `claude-reviews: opened in ${ide.name}, ${url}` };
-        }
-        // Over SSH no browser runs on this machine, and a launcher's argv would show the token to every account (/proc/<pid>/cmdline, ps): the URL is only printed.
-        const ssh = !!(await $.env.get('SSH_CONNECTION') || await $.env.get('SSH_CLIENT') || await $.env.get('SSH_TTY'));
-        // Without a question, the browser, also for an IDE without its launcher; a dismissed question opens nothing.
-        if (!ssh && (!asked || where === 'browser' || ide)) await detach($, ['/bin/sh', '-c', 'if command -v xdg-open >/dev/null 2>&1; then xdg-open "$1"; else open "$1"; fi', 'claude-reviews', url]);
-        return { text: ide ? `claude-reviews: ${ide.name} launcher not found, opened in the browser, ${url}` : `claude-reviews: ${url}` };
+        if (!where) return { text: 'claude-reviews: nothing opened' };
+        // Never awaited: the prompt opens its turn once Claude is idle. The consent of the typed command: without it, the host refuses a submit from a command.run hook.
+        // ponytail: no review opens while Claude cannot answer (offline, usage limit); take a path as an argument if it shows.
+        const failed = (why: string) => $.ui.log(`claude-reviews: the review was not opened: ${why}`);
+        $.prompt.submit({ text: opening = openPrompt(where, all), consent: 'Typed /review-local' }).then(result => { if (result.drop !== undefined) failed(result.drop); }, error => failed(error.message));
+        return { text: 'claude-reviews: Claude opens the review of the worktree this conversation is about' };
     });
 };
