@@ -70,7 +70,13 @@ Read `BRIEF.md`, `GLOSSARY.md` and `docs/adr/` before changing the code, and nam
   keeps the text typed in a thread or a draft across a change of base, a rediff and the Show threads and Show resolved toggles,
   replaces the tab of the previous diff by a diff of other files or against another base, and once the session is approved, its threads, Viewed and drafts take no write;
   resolves or reopens a thread from its context menu in the tree, opens an Outdated thread, or a Resolved one, in a window of its own, scrolled when long,
-  groups its files under their directories, or lists them flat each followed by its directory (Group By › Directory, as in the Commit tool window),
+  groups its files under their directories, or lists them flat each followed by its directory (Group By › None or Directory, as in the Commit tool window),
+  or under the chapters of the Guide (Group By › Guide), in its order, then "Not in the guide", where a file out of the diff that only its threads show goes too, and a chapter without a file of the diff is left out: a chapter counts "2/3 viewed" in the Diff view, and Mark Chapter Viewed, in its context menu, marks its files Viewed;
+  a guide whose `writtenAt` it has not read yet switches Group By to Guide, also after a restart of the IDE, and a session without a guide shows the Group By chosen before that switch, which the menu checks;
+  in Group By › Guide, a pane under the tree shows the narration of the chapter of the selection, else the intent of the guide;
+  the diff of a file shows its chapter and the sentence of the file in a line above it, whatever Group By, and a rewritten guide replaces the tab of the diff at the next opening of a file;
+  under the counters, a line says on which base and when the guide was written, or that there is none, and warns when the displayed tree differs from the one of the guide;
+  a click on that line opens the whole guide in a read-only editor tab, `Guide.md`, on the Markdown preview alone, whose text a new guide replaces and which an Approve, a closed review or a session without a guide closes;
   and offers Suggest Change, Comment on File and Copy Threads as Markdown, in the same format as the web UI;
   each thread not Resolved has its "Answer without changing code" checkbox, and the Send of the whole session asks for a review message and its own checkbox in a dialog; it only talks to the API, like any client ([ADR 0004](docs/adr/0004-clients-and-mod-separated-by-the-api.md)).
 - `phpstorm/ui-test/`: the UI tests of the plugin, in Kotlin, with JetBrains' Starter and Driver, under Gradle in Docker ([ADR 0005](docs/adr/0005-phpstorm-ui-tests-with-gradle-in-docker.md));
@@ -135,6 +141,7 @@ The server serves the UI and a JSON API, for the UI and the mod.
 | `POST /api/sessions/<id>/threads/<n>/unresolve` `{}` | Reopens the Resolved thread. |
 | `POST /api/sessions/<id>/send` `{ tree, threads?, body?, readonly? }` | Send: Snapshot of the displayed tree, then publication of the Pending messages, only those of the threads in `threads` when it is given; `body`, the review message, and `readonly` are kept in `reviews` under the number of the Send when it carries one of them. |
 | `POST /api/sessions/<id>/approve` `{}` | Approve: archives the session, then deletes its refs. |
+| `POST /api/sessions/<id>/guide` `{ intent, diagram, chapters }` | Writes the Guide (`write_guide` for Claude), in place of the previous one: `chapters` is `[{ title, body, files: [{ path, summary? }] }]`; the server adds `on: { ref, base, tree }`, the base of the session and the working tree at that time, as `/tree` gives them, and `writtenAt`. |
 | `POST /api/sessions/<id>/show` `{}` | Asks the IDE clients to show the session: it then carries `showRequestedAt`, the date of the request, kept in memory. |
 | `POST /api/sessions/<id>/turn-complete` `{}` | Notifies "Claude replied in N threads", followed by ", M still waiting" if some remain, through `notify-send` (Linux) or `osascript` (macOS). |
 
@@ -179,6 +186,9 @@ The server serves the UI and a JSON API, for the UI and the mod.
 - In `/diff`, each modified file carries `lineCount`, its number of lines in the tree, to know where the hidden lines after its last hunk end; 0 for the other files, and for all of them when `git grep` fails, without failing the diff.
 - The diff keeps 3 lines of context around the changes, whatever the `diff.context` and `diff.interHunkContext` configs.
 - An approved session refuses any write with 409 and `{ "error": "session approved" }`.
+- A guide refuses with 400, naming each of them in one message, a path that is not a file of the diff of `on` and a path placed twice; a file of the diff that no chapter places is no error.
+  It also refuses an empty `intent` or `diagram`, a `diagram` in a ```` ``` ```` fence, a ```` ```mermaid ```` block in `intent` or in a chapter `body`, and a chapter without `title`, `body` or `files`.
+- The web page and VS Code show nothing of the guide, and neither `/api/inbox` nor `list_open_threads` carries it ([ADR 0008](docs/adr/0008-the-server-stores-the-guide-phpstorm-alone-shows-it.md)).
 - The Approve refuses with 409 as long as a thread not Resolved carries a Pending message; those of a Resolved thread stay Pending in the archive, as a Send leaves them there.
 - A message from `claude` in a thread without a published message gets 409: published immediately, it would come before my Pending message at the Send.
 - The mod opens a thread without a known session through `POST /api/sessions`, then `POST /api/sessions/<id>/threads`; if it keeps the id of an approved session, it gets "session approved".
@@ -230,14 +240,22 @@ The server serves the UI and a JSON API, for the UI and the mod.
 - The first prompt of a Claude session, or the first one in a worktree it moves to, carries, in the `context` of `prompt.submit`, the number of threads waiting for it and the review message of the last Send: `prompt.context` would also reach the subagents, and `cc-plugin-sec-default` short-circuits it on Team or Enterprise accounts.
   Its turn answers them as a wake's does: a Send during it goes to a prompt, not to a fork.
 - After an Approve, `open_thread` calls `POST /api/sessions` again and opens a new session; `reply_to_thread` answers "session approved".
+- `write_guide({ intent, diagram, chapters })` writes the guide of the session the tools write to, opened as `open_thread` opens one, and answers its base, its number of chapters, the files placed among those of the diff, and the paths of the others;
+  its description asks for a reading order, never a hunt for bugs, every file once, one Mermaid diagram, and a guide only when the user or a prompt of claude-reviews asks for it. Writing a guide wakes nobody.
 - `/review-local phpstorm`, `/review-local vscode` or `/review-local browser` opens the session in PhpStorm, VS Code or the browser;
-  without an argument, it asks where through `$.ui.ask` among the IDEs whose launcher it finds (`phpstorm` from the `PATH`, otherwise the JetBrains Toolbox script; `code` from the `PATH`) and the browser, the browser without a question if it finds none;
+  `/guided-review` submits, never awaited, the prompt that asks Claude for the guide, which names the commit of the base, then opens the session in PhpStorm once the guide is written:
+  at the first `write_guide` accepted, otherwise at the end of the turn of that prompt, whatever its end, or at once when the prompt is dropped or refused;
+  without a PhpStorm launcher, it says that only PhpStorm shows the guide and submits nothing; `/review-local phpstorm` leaves the guide as it is.
+  A guide prompt that an Esc drops is not submitted again, and as a first prompt it still carries the threads waiting, as a typed one does.
+  Without an argument, `/review-local` asks where through `$.ui.ask` among the IDEs whose launcher it finds (`phpstorm` from the `PATH`, otherwise the JetBrains Toolbox script; `code` from the `PATH`) and the browser, the browser without a question if it finds none;
   an IDE without a launcher opens the browser and says so. The launchers and the browser start from the root of the plugin, detached by `nohup`.
 - In a repository of several worktrees (`git worktree list`, without the bare and prunable ones), Claude chooses the one to review, whatever worktree the mod follows, which a resumed Claude session starts again from its root:
   once it knows where to open, `/review-local` submits, never awaited, a prompt that lists the worktrees and asks Claude to call `open_review` on the one of the change the conversation is about, or to ask me first through `AskUserQuestion` when it cannot tell.
   That prompt carries no thread waiting, and waits for the end of the turn under way; a prompt dropped or refused is said through `$.ui.log`. With a single worktree, `/review-local` opens it at once, without a turn.
 - `open_review({ worktree, where })` opens the session of the worktree that holds this absolute path, and the mod then follows it, so that the poll, the tools and the wake go there;
   without `where`, it asks me as `/review-local` does, and a dismissed question opens nothing. A subagent is refused. The URL, which carries the token, goes to `$.ui.log`, which the model does not read.
+- When the worktree the mod follows, moved only by the writes and the `cd` above, is not the one of `$.session.root()`, `/guided-review` first asks through `$.ui.ask` which one to open, the latter first:
+  the mod then follows the worktree chosen, so that the poll, the tools and the wake go there, and the answer holds until Claude moves the mod again; a dismissed question, or an answer under Other that names neither worktree, opens nothing.
 - In an SSH session (`SSH_CONNECTION`, `SSH_CLIENT` or `SSH_TTY`), it does not start a browser and only displays the URL:
   no browser runs on this machine, and the argv of the launcher would show the token to any account (`/proc/<pid>/cmdline`, `ps`).
 - For an IDE, it calls `POST /show`, then runs its launcher on the worktree; the VS Code extension activates its view when `showRequestedAt` changes and is less than 30 s old.
@@ -300,6 +318,7 @@ The data folder is `$XDG_DATA_HOME/claude-reviews`, otherwise `~/.local/share/cl
 - `viewed`: each file marked Viewed, with the id of its content in the displayed tree when I checked it, `deleted` for a file absent from this tree; absent from older sessions.
 - `reviews`: the review message (`body`, empty without one) and `readonly` of each Send that carries one of them, under its number in `review`; absent before the first.
 - `readonly`: on a thread, "Answer without changing code", false at its opening; absent from older threads.
+- `guide`: the last guide Claude wrote, `{ intent, diagram, chapters, on, writtenAt }`, kept after an Approve or a close; absent before the first.
 - `closedBecause`: `worktree-gone` for a session closed because its worktree disappeared, absent otherwise, even after an Approve.
 - `anchor`: up to 3 neighboring lines in `before` and `after`, and `hunk`, the excerpt of the diff up to the end of the range, `null` outside the diff; no SHA.
 - A message without `date` is Pending; a Send dates it, gives it its number in `review`, and places it after the messages already published.

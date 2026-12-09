@@ -23,6 +23,9 @@ type Anchor = {
 type Thread = { id: number; anchor: Anchor; resolved: boolean; readonly?: boolean; messages: Message[] };
 /** The review message and readonly of a Send, under its number; only for a Send that carries one of them. */
 type Review = { review: number; body: string; readonly: boolean };
+type Chapter = { title: string; body: string; files: { path: string; summary?: string }[] };
+/** The reading order of the diff that Claude writes; `on` is the code it was written on, which the server stamps. */
+type Guide = { intent: string; diagram: string; chapters: Chapter[]; on: { ref: string; base: string; tree: string }; writtenAt: string };
 /**
  * `base` is the last base chosen: HEAD, last-review, origin/HEAD, refs/heads/<branch> or refs/remotes/<remote>/<branch>.
  * `commonDir` is the repository shared by the worktrees, where the refs stay once the worktree is gone; absent from sessions opened before it was kept.
@@ -31,10 +34,11 @@ type Review = { review: number; body: string; readonly: boolean };
  * `viewed` maps each file marked Viewed to the id of its content in the tree it was marked on, DELETED for a file absent from it;
  * absent from sessions opened before Viewed.
  * `reviews` holds the review message and readonly of each Send that carries one; absent before the first.
+ * `guide` is the last guide Claude wrote; absent before the first.
  */
 export type Session = {
     id: string; worktree: string; commonDir?: string; createdAt: string; approvedAt: string | null; closedBecause?: 'worktree-gone';
-    base: string; sends: number; sentAt?: string; threads: Thread[]; viewed?: Record<string, string>; reviews?: Review[];
+    base: string; sends: number; sentAt?: string; threads: Thread[]; viewed?: Record<string, string>; reviews?: Review[]; guide?: Guide;
 };
 
 const DELETED = 'deleted';
@@ -683,6 +687,42 @@ export async function send(id: string, { tree, threads, body = '', readonly = fa
     session.sends = review;
     session.sentAt = date;
     if (body.trim() || readonly) (session.reviews ??= []).push({ review, body: body.trim() ? body : '', readonly });
+    await save(session);
+    return view(session);
+}
+
+function text(value: unknown): value is string {
+    return typeof value === 'string' && !!value.trim();
+}
+
+/** Refuses a guide whose fields are missing or of the wrong type, or that holds a second diagram, or a fenced one. */
+function checkGuide({ intent, diagram, chapters }: Record<string, unknown>): asserts chapters is Chapter[] {
+    if (!text(intent) || !text(diagram)) throw httpError(400, 'A guide needs an intent and a diagram, non-empty strings');
+    if (diagram.trimStart().startsWith('```')) throw httpError(400, 'diagram is the Mermaid source, without a ``` fence');
+    if (!Array.isArray(chapters) || !chapters.length || !chapters.every(chapter => text(chapter?.title) && text(chapter.body)
+        && Array.isArray(chapter.files) && chapter.files.length && chapter.files.every((file: any) => typeof file === 'object' && file !== null && ['undefined', 'string'].includes(typeof file.summary)))) {
+        throw httpError(400, 'A guide needs chapters, each with a title, a body and files, each file a path and an optional summary');
+    }
+    if ([intent, ...chapters.map(chapter => chapter.body)].some(markdown => markdown.includes('```mermaid'))) {
+        throw httpError(400, 'A guide holds one diagram, in diagram: none in intent or in a chapter');
+    }
+    for (const file of chapters.flatMap(chapter => chapter.files)) checkPath(file.path);
+}
+
+/** Replaces the guide of the session, stamped on its base and the working tree now; refuses a path out of that diff, or placed twice. */
+export async function writeGuide(id: string, input: Record<string, unknown>) {
+    const session = await writable(id);
+    checkGuide(input);
+    const on = await current(session);
+    const inDiff = new Set((await diff(session.worktree, on)).files.map(file => file.path));
+    const paths = input.chapters.flatMap(chapter => chapter.files.map(file => file.path));
+    const out = [...new Set(paths.filter(path => !inDiff.has(path)))];
+    const twice = [...new Set(paths.filter((path, i) => inDiff.has(path) && paths.indexOf(path) !== i))];
+    if (out.length || twice.length) {
+        throw httpError(400, [out.length && `not in the diff: ${out.join(', ')}`, twice.length && `placed twice: ${twice.join(', ')}`].filter(Boolean).join('; '));
+    }
+    const chapters = input.chapters.map(({ title, body, files }) => ({ title, body, files: files.map(({ path, summary }) => summary === undefined ? { path } : { path, summary }) }));
+    session.guide = { intent: input.intent as string, diagram: input.diagram as string, chapters, on, writtenAt: new Date().toISOString() };
     await save(session);
     return view(session);
 }
