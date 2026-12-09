@@ -23,6 +23,8 @@ jobs:
 
   phpstorm:
     runs-on: ubuntu-latest
+    # A run takes 6 min; a modal dialog of the IDE once kept Gradle waiting until the 6 h limit of GitHub.
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       # PhpStorm, the Gradle dependencies and the Plugin Verifier, as run.sh and build.gradle.kts pin them.
@@ -34,7 +36,8 @@ jobs:
       - run: npm run test:phpstorm
         env:
           PHPSTORM_CACHE: ${{ runner.temp }}/phpstorm-cache
-      - if: failure()
+      # cancelled(): also when the timeout stops the job.
+      - if: failure() || cancelled()
         uses: actions/upload-artifact@v7
         with:
           name: phpstorm-ui-test
