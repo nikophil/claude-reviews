@@ -162,7 +162,9 @@ The server serves the UI and a JSON API, for the UI and the mod.
 - The bases are `HEAD` (Uncommitted changes), `last-review` (Since my last review, the Snapshot of the last Send, grayed out before the first one), `origin/HEAD` ("main (default branch)"), the base branch ("<name> (base branch)"), and the remote branch ("origin/<name> (remote branch)"): no other branch can be chosen.
   A branch chosen before, which these no longer name (a session of 0.9, a base branch that changed since), follows them under its name, as long as it exists and stays the session's base.
 - The base branch is the base of the PR of the branch of the worktree, on origin if it has it, otherwise the closest local branch other than one that holds HEAD and commits of its own (the next branch of a stack), none on the default branch; when it bears the name of the default branch, the two are one entry ("main (default and base branch)").
-- The remote branch is the upstream of the branch of the worktree, when it is a remote branch of the same name, otherwise `refs/remotes/origin/<branch>` if it exists; none when it is the default or the base branch, already offered.
+- The remote branch is where git pushes the branch of the worktree (`%(push)`: `branch.<name>.pushRemote`, `remote.pushDefault`, `push.default`),
+  otherwise the branch of the remote of the fork of its PR, otherwise its upstream, when it is a remote branch of the same name, otherwise `refs/remotes/origin/<branch>`, the first that exists;
+  none when it is the default or the base branch, already offered.
 - A PR from a fork is the branch's when a remote whose URL names the fork's owner (`/<login>/` or `:<login>/`) carries a branch of that name: another fork's PR, from a branch of the same name, does not count.
 - The PRs come from `gh pr list` in the worktree, kept 60 s; a `gh` that fails or takes more than 2 s gives none, and the base branch is then the closest local branch.
 - The base branch, the remote branch and `origin/HEAD` compare from their merge-base with HEAD.
