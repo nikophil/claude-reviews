@@ -55,10 +55,12 @@ async function openDiff(page: Page, view: Locator, name: string) {
 
 /**
  * Opens the thread `name` from its row in the view, until its widget shows:
- * a redraw of the tree can move the row between the check of its position and the click, which then lands on another row.
+ * a redraw of the tree can move the row between the check of its position and the click, which then lands on another row,
+ * and folds it when it is a folder, which the view keeps folded across redraws: each attempt unfolds such a row first, from its twistie.
  */
 async function openThread(page: Page, view: Locator, name: RegExp | string) {
     await expect(async () => {
+        for (const folded of await view.getByRole('treeitem', { expanded: false }).all()) await folded.locator('.monaco-tl-twistie').click({ timeout: 1000 });
         await view.getByRole('treeitem', { name }).click({ timeout: 1000 });
         await expect(page.locator('.review-widget').getByText(name)).toBeVisible({ timeout: 2000 });
     }).toPass();
