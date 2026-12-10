@@ -765,6 +765,21 @@ test('the remote branch is where git pushes the branch, a fork of remote.pushDef
     assert.deepEqual(listed.slice(4), [{ ref: 'refs/remotes/fork/mine', name: 'fork/mine (remote branch)' }]);
 });
 
+test('the branch of its pushRemote is the remote branch, before an upstream of the same name', async () => {
+    const dir = branches();
+    git(dir, 'remote', 'add', 'origin', 'git@github.com:upstream/app.git');
+    git(dir, 'remote', 'add', 'fork', 'git@github.com:me/app.git');
+    git(dir, 'update-ref', 'refs/remotes/origin/mine', 'HEAD~1');
+    git(dir, 'update-ref', 'refs/remotes/fork/mine', 'HEAD~1');
+    git(dir, 'branch', '-q', '--set-upstream-to', 'origin/mine');
+    git(dir, 'config', 'branch.mine.pushRemote', 'fork');
+    const { id } = (await api('POST', '/api/sessions', { worktree: dir })).body;
+
+    const listed = (await api('GET', `/api/sessions/${id}/bases`)).body;
+
+    assert.deepEqual(listed.slice(4), [{ ref: 'refs/remotes/fork/mine', name: 'fork/mine (remote branch)' }]);
+});
+
 test('an upstream whose name only ends with the name of the branch is not the remote branch', async () => {
     const dir = branches();
     git(dir, 'remote', 'add', 'origin', 'git@github.com:me/app.git');
