@@ -54,15 +54,15 @@ async function openDiff(page: Page, view: Locator, name: string) {
 }
 
 /**
- * Opens the thread `name` from its row in the view, until its widget shows:
+ * Opens the thread `name` from its row in the view, until its widget shows, or `shown` when the widget already showed before the click:
  * a redraw of the tree can move the row between the check of its position and the click, which then lands on another row,
  * and folds it when it is a folder, which the view keeps folded across redraws: each attempt unfolds such a row first, from its twistie.
  */
-async function openThread(page: Page, view: Locator, name: RegExp | string) {
+async function openThread(page: Page, view: Locator, name: RegExp | string, shown = page.locator('.review-widget').getByText(name)) {
     await expect(async () => {
         for (const folded of await view.getByRole('treeitem', { expanded: false }).all()) await folded.locator('.monaco-tl-twistie').click({ timeout: 1000 });
         await view.getByRole('treeitem', { name }).click({ timeout: 1000 });
-        await expect(page.locator('.review-widget').getByText(name)).toBeVisible({ timeout: 2000 });
+        await expect(shown).toBeVisible({ timeout: 2000 });
     }).toPass();
 }
 
@@ -416,8 +416,7 @@ test('Next Thread and Previous Thread go from thread to thread, in the diff from
     await actions.getByRole('button', { name: 'Previous Thread' }).click();
     await expect(tab(/^a\.txt \(/)).toBeVisible();
 
-    await view.getByRole('treeitem', { name: /Line \+2/ }).click();
-    await expect(tab(/^a\.txt(?! \()/)).toBeVisible();
+    await openThread(page, view, /Line \+2/, tab(/^a\.txt(?! \()/));
     await actions.getByRole('button', { name: 'Next Thread' }).click();
     await expect(tab(/^b\.ts(?! \()/)).toBeVisible();
 });
