@@ -287,8 +287,8 @@ type Base = { ref: string; name: string; disabled?: boolean };
 export async function bases(session: Session): Promise<Base[]> {
     const list: Base[] = [{ ref: 'HEAD', name: 'Uncommitted changes' }, { ref: 'last-review', name: 'Since my last review', disabled: session.sends === 0 }];
     const [lines, branch, origin, prs, remotes] = await Promise.all([
-        // Each line: "*" on the checked-out branch, the ref, its commits not in HEAD and HEAD's commits not in it, past their merge-base, then its upstream, the remote of it, and where git pushes it.
-        git(session.worktree, ['for-each-ref', '--format=%(HEAD) %(refname) %(ahead-behind:HEAD) %(upstream) %(upstream:remotename) %(push)', 'refs/heads/', 'refs/remotes/']).catch(() => ''),
+        // Each line: "*" on the checked-out branch, the ref, its commits not in HEAD and HEAD's commits not in it, past their merge-base, then its upstream, the remote of it, and the remote git pushes it to.
+        git(session.worktree, ['for-each-ref', '--format=%(HEAD) %(refname) %(ahead-behind:HEAD) %(upstream) %(upstream:remotename) %(push:remotename)', 'refs/heads/', 'refs/remotes/']).catch(() => ''),
         git(session.worktree, ['symbolic-ref', '--short', '-q', 'HEAD']).then(name => name.trim(), () => ''),
         git(session.worktree, ['symbolic-ref', '-q', 'refs/remotes/origin/HEAD']).then(ref => ref.trim(), () => ''),
         openPulls(session.worktree),
@@ -314,12 +314,13 @@ export async function bases(session: Session): Promise<Base[]> {
     const baseName = mine ? mine.baseRefName : baseRef && name(baseRef);
     if (origin) list.push({ ref: 'origin/HEAD', name: `${defaultName} (${baseName === defaultName ? 'default and base branch' : 'default branch'})` });
     if (baseRef && baseName !== defaultName) list.push({ ref: baseRef, name: `${baseName} (base branch)` });
-    // The branch where it was pushed, to review the commits made since: where git pushes it, else the branch of the fork of its PR,
+    // The branch where it was pushed, to review the commits made since: its name on the remote git pushes it to, else the branch of the fork of its PR,
     // else its upstream of the same name, else origin/<branch>.
+    // Not %(push), empty under push.default=simple when the upstream has another name, though git pushes the branch under its own name to another remote.
     // A branch made from origin/main or origin/develop has it as upstream, which is the default or the base branch, not where it was pushed.
-    const [, , , , upstream, remote, push] = lines.split('\n').find(line => line.startsWith('* '))?.split(' ') ?? [];
+    const [, , , , upstream, remote, pushRemote] = lines.split('\n').find(line => line.startsWith('* '))?.split(' ') ?? [];
     const head = mine?.isCrossRepository ? `refs/remotes/${fork(mine)}/${branch}` : '';
-    const pushed = [push, head, upstream === `refs/remotes/${remote}/${branch}` ? upstream : '', `refs/remotes/origin/${branch}`]
+    const pushed = [pushRemote && `refs/remotes/${pushRemote}/${branch}`, head, upstream === `refs/remotes/${remote}/${branch}` ? upstream : '', `refs/remotes/origin/${branch}`]
         .find(ref => ref && ref !== origin && has(ref) && !list.some(base => base.ref === ref));
     if (pushed) list.push({ ref: pushed, name: `${name(pushed)} (remote branch)` });
     // A branch chosen before, which the base branch no longer names, stays on show while the diff is against it.
