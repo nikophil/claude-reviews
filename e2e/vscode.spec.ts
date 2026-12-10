@@ -53,6 +53,19 @@ async function openDiff(page: Page, view: Locator, name: string) {
     }).toPass();
 }
 
+/**
+ * Opens the thread `name` from its row in the view, until its widget shows, or `shown` when the widget already showed before the click:
+ * a redraw of the tree can move the row between the check of its position and the click, which then lands on another row,
+ * and folds it when it is a folder, which the view keeps folded across redraws: each attempt unfolds such a row first, from its twistie.
+ */
+async function openThread(page: Page, view: Locator, name: RegExp | string, shown = page.locator('.review-widget').getByText(name)) {
+    await expect(async () => {
+        for (const folded of await view.getByRole('treeitem', { expanded: false }).all()) await folded.locator('.monaco-tl-twistie').click({ timeout: 1000 });
+        await view.getByRole('treeitem', { name }).click({ timeout: 1000 });
+        await expect(shown).toBeVisible({ timeout: 2000 });
+    }).toPass();
+}
+
 /** Opens a new thread on line `line` of the editor, from the + of the gutter. */
 async function draft(page: Page, line: number) {
     const glyph = page.locator('.editor-instance .margin-view-overlays > div', { has: page.locator('.line-numbers', { hasText: new RegExp(`^${line}$`) }) })
@@ -74,7 +87,7 @@ test('the view lists the changed files, and a thread of Claude shows under its l
 
     await expect(view.getByRole('treeitem', { name: /^a\.txt/ })).toBeVisible();
     await expect(view.getByRole('treeitem', { name: /^src\/b\.ts/ })).toBeVisible();
-    await view.getByRole('treeitem', { name: /#1 · Line \+2/ }).click();
+    await openThread(page, view, /#1 · Line \+2/);
     await expect(page.locator('.review-widget strong', { hasText: '2' })).toBeVisible();
     await expect(page.locator('.review-widget').getByText('Claude', { exact: true })).toBeVisible();
 });
@@ -85,7 +98,7 @@ test('a thread of Claude on the whole file shows at the top of the file', async 
 
     const view = await open(page, dir);
 
-    await view.getByRole('treeitem', { name: /#1 · File/ }).click();
+    await openThread(page, view, /#1 · File/);
     await expect(page.locator('.review-widget').getByText('About the whole file.')).toBeVisible();
 });
 
@@ -93,7 +106,7 @@ test('a reply stays Pending until Send, which publishes it', async ({ page }) =>
     const { dir, session, listen } = await worktree(page, { claude: true });
     await listen();
     const view = await open(page, dir);
-    await view.getByRole('treeitem', { name: /#1 · Line \+2/ }).click();
+    await openThread(page, view, /#1 · Line \+2/);
 
     await page.locator('.review-widget .review-thread-reply-button').click();
     await page.keyboard.type('Because.');
@@ -114,7 +127,7 @@ test('a thread takes Answer Without Changing Code, and a Send a review message a
     await page.request.post(`${route}/threads/1/messages`, { data: { author: 'me', body: 'Because.' } });
     await listen();
     const view = await open(page, dir);
-    await view.getByRole('treeitem', { name: /#1 · Line \+2/ }).click();
+    await openThread(page, view, /#1 · Line \+2/);
 
     await page.locator('.review-widget').getByRole('button', { name: 'Answer Without Changing Code' }).click();
     await expect(page.locator('.review-widget').getByText(/Answer without changing code/)).toBeVisible();
@@ -198,7 +211,7 @@ test('an Outdated thread opens on the diff excerpt it was opened on, with Next T
     write(dir, { 'a.txt': 'one\ndeux\nthree\n' });
     const view = await open(page, dir);
 
-    await view.getByRole('treeitem', { name: /#1 · Line \+2 · Outdated/ }).click();
+    await openThread(page, view, /#1 · Line \+2 · Outdated/);
 
     await expect(page.getByRole('tab', { name: /a\.txt\.diff/ })).toBeVisible();
     await expect(page.locator('.review-widget').getByText('Why')).toBeVisible();
@@ -239,7 +252,7 @@ test('Send in a thread adds my reply and sends this thread alone, or only its Pe
     await page.request.post(`${route}/threads/2/messages`, { data: { author: 'me', body: 'Second.' } });
     await listen();
     const view = await open(page, dir);
-    await view.getByRole('treeitem', { name: /#1 · Line \+2/ }).click();
+    await openThread(page, view, /#1 · Line \+2/);
 
     await page.locator('.review-widget .review-thread-reply-button').click();
     await page.keyboard.type('First.');
@@ -250,7 +263,7 @@ test('Send in a thread adds my reply and sends this thread alone, or only its Pe
     expect(first.messages[1]).toMatchObject({ body: 'First.', review: 1 });
     expect(second.messages[1]).toMatchObject({ body: 'Second.', date: null });
 
-    await view.getByRole('treeitem', { name: /#2 · Line \+1/ }).click();
+    await openThread(page, view, /#2 · Line \+1/);
     const reply = page.locator('.review-widget .review-thread-reply-button');
     const send = page.locator('.review-widget').getByRole('button', { name: 'Send', exact: true });
     // A poll that redraws the thread closes its reply box: open it and click again, a Send without Pending message left sending nothing.
@@ -265,7 +278,7 @@ test('Send in a thread adds my reply and sends this thread alone, or only its Pe
 test('without a Claude session, Send in a thread sends my reply, and says how to start one', async ({ page }) => {
     const { dir, session } = await worktree(page, { claude: true });
     const view = await open(page, dir);
-    await view.getByRole('treeitem', { name: /#1 · Line \+2/ }).click();
+    await openThread(page, view, /#1 · Line \+2/);
 
     await page.locator('.review-widget .review-thread-reply-button').click();
     await page.keyboard.type('Because.');
@@ -303,7 +316,7 @@ test('a thread Claude replied in since my last message there shows Replied, and 
     await listen();
     const view = await open(page, dir);
 
-    await view.getByRole('treeitem', { name: '#1 · Line +2 · Replied · Answer without changing code, set by the Send' }).click();
+    await openThread(page, view, '#1 · Line +2 · Replied · Answer without changing code, set by the Send');
     await expect(page.locator('.review-widget').getByText('Here.')).toBeVisible();
     await expect(page.locator('.review-widget').getByRole('button', { name: 'Answer Without Changing Code' })).toHaveCount(0);
     await expect(page.locator('.review-widget').getByRole('button', { name: 'Allow Code Changes' })).toHaveCount(0);
@@ -329,7 +342,7 @@ test('Send in a new thread opens it and sends it at once', async ({ page }) => {
 test('Resolve folds a thread and takes it out of the view, Unresolve gives it back', async ({ page }) => {
     const { dir, session } = await worktree(page, { claude: true });
     const view = await open(page, dir);
-    await view.getByRole('treeitem', { name: /#1 · Line \+2/ }).click();
+    await openThread(page, view, /#1 · Line \+2/);
 
     await page.locator('.review-widget').getByRole('button', { name: 'Resolve' }).click();
 
@@ -403,8 +416,7 @@ test('Next Thread and Previous Thread go from thread to thread, in the diff from
     await actions.getByRole('button', { name: 'Previous Thread' }).click();
     await expect(tab(/^a\.txt \(/)).toBeVisible();
 
-    await view.getByRole('treeitem', { name: /Line \+2/ }).click();
-    await expect(tab(/^a\.txt(?! \()/)).toBeVisible();
+    await openThread(page, view, /Line \+2/, tab(/^a\.txt(?! \()/));
     await actions.getByRole('button', { name: 'Next Thread' }).click();
     await expect(tab(/^b\.ts(?! \()/)).toBeVisible();
 });
