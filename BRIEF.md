@@ -77,7 +77,7 @@ Structural decisions: [docs/adr/](docs/adr/).
   - **Since my last review**: the Snapshot of the last Send, which replaces the "per-turn views"; grayed out before the first Send;
   - **the default branch** (origin/HEAD): from the merge-base;
   - **the base branch**: the base of the branch's PR, otherwise the closest local branch;
-  - **the remote branch**: the upstream of the branch when it has the branch's name, otherwise origin/<branch>, to review the commits made locally since the push;
+  - **the remote branch**: the branch of the same name on the remote git pushes the branch to, otherwise the branch of the fork of its PR, the upstream of the branch when it has the branch's name, or origin/<branch>, to review the commits made locally since the push;
 - Each session keeps the last chosen base.
 
 ## Thread model

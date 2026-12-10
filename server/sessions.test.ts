@@ -18,6 +18,9 @@ before(async () => {
     write(join(data, '..', 'bin'), { gh: '#!/bin/sh\nexit 1\n' });
     chmodSync(join(data, '..', 'bin', 'gh'), 0o755);
     process.env.PATH = `${join(data, '..', 'bin')}:${process.env.PATH}`;
+    // Nor my global git config, which the server reads, as the CI has none: my remote.pushDefault must not decide the remote branch.
+    process.env.HOME = join(data, '..');
+    delete process.env.XDG_CONFIG_HOME;
     server = await start(0, argv => notified.push(argv));
     base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 });
@@ -636,7 +639,7 @@ test('the bases are Uncommitted changes, Since my last review, the default branc
     }
 });
 
-test('the pull request of a branch pushed to a fork gives the base branch, not the pull request of another fork from a branch of the same name', async () => {
+test('the pull request of a branch pushed to a fork gives the base branch and the remote branch, not the pull request of another fork from a branch of the same name', async () => {
     const dir = branches();
     git(dir, 'remote', 'add', 'fork', 'git@github.com:Me/app.git');
     git(dir, 'update-ref', 'refs/remotes/fork/mine', 'HEAD');
@@ -652,6 +655,7 @@ test('the pull request of a branch pushed to a fork gives the base branch, not t
         assert.deepEqual(listed.slice(2), [
             { ref: 'origin/HEAD', name: 'main (default branch)' },
             { ref: 'refs/remotes/origin/mid', name: 'mid (base branch)' },
+            { ref: 'refs/remotes/fork/mine', name: 'fork/mine (remote branch)' },
         ]);
     } finally {
         restore();
@@ -745,6 +749,35 @@ test('an upstream of another name is not the remote branch: origin/<branch> is, 
     const listed = (await api('GET', `/api/sessions/${id}/bases`)).body;
 
     assert.deepEqual(listed.slice(4), [{ ref: 'refs/remotes/origin/mine', name: 'origin/mine (remote branch)' }]);
+});
+
+test('the remote branch is where git pushes the branch, a fork of remote.pushDefault while the upstream is the base branch', async () => {
+    const dir = branches();
+    git(dir, 'remote', 'add', 'origin', 'git@github.com:upstream/app.git');
+    git(dir, 'remote', 'add', 'fork', 'git@github.com:me/app.git');
+    git(dir, 'update-ref', 'refs/remotes/fork/mine', 'HEAD~1');
+    git(dir, 'branch', '-q', '--set-upstream-to', 'origin/mid');
+    git(dir, 'config', 'remote.pushDefault', 'fork');
+    const { id } = (await api('POST', '/api/sessions', { worktree: dir })).body;
+
+    const listed = (await api('GET', `/api/sessions/${id}/bases`)).body;
+
+    assert.deepEqual(listed.slice(4), [{ ref: 'refs/remotes/fork/mine', name: 'fork/mine (remote branch)' }]);
+});
+
+test('the branch of its pushRemote is the remote branch, before an upstream of the same name', async () => {
+    const dir = branches();
+    git(dir, 'remote', 'add', 'origin', 'git@github.com:upstream/app.git');
+    git(dir, 'remote', 'add', 'fork', 'git@github.com:me/app.git');
+    git(dir, 'update-ref', 'refs/remotes/origin/mine', 'HEAD~1');
+    git(dir, 'update-ref', 'refs/remotes/fork/mine', 'HEAD~1');
+    git(dir, 'branch', '-q', '--set-upstream-to', 'origin/mine');
+    git(dir, 'config', 'branch.mine.pushRemote', 'fork');
+    const { id } = (await api('POST', '/api/sessions', { worktree: dir })).body;
+
+    const listed = (await api('GET', `/api/sessions/${id}/bases`)).body;
+
+    assert.deepEqual(listed.slice(4), [{ ref: 'refs/remotes/fork/mine', name: 'fork/mine (remote branch)' }]);
 });
 
 test('an upstream whose name only ends with the name of the branch is not the remote branch', async () => {
