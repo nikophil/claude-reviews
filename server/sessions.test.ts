@@ -18,7 +18,7 @@ before(async () => {
     write(join(data, '..', 'bin'), { gh: '#!/bin/sh\nexit 1\n' });
     chmodSync(join(data, '..', 'bin', 'gh'), 0o755);
     process.env.PATH = `${join(data, '..', 'bin')}:${process.env.PATH}`;
-    // Nor my global git config, which the server reads, as the CI has none: my push.default must not decide the remote branch.
+    // Nor my global git config, which the server reads, as the CI has none: my remote.pushDefault must not decide the remote branch.
     process.env.HOME = join(data, '..');
     delete process.env.XDG_CONFIG_HOME;
     server = await start(0, argv => notified.push(argv));
