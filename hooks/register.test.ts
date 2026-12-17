@@ -1681,12 +1681,74 @@ test('/guided-review opens PhpStorm at once when the host refuses its prompt, an
     claude.answer(refused);
 
     await claude.fire('command.run', { command: 'guided-review', args: '' });
-    await claude.settle();
-    assert.equal(storms(claude, dir), 1);
+    await until(() => storms(claude, dir));
     await claude.tool('write_guide', guide(['a.txt']));
 
     assert.equal(storms(claude, dir), 1);
     assert.ok(claude.seen.log.includes('claude-reviews: the guide prompt was not submitted: a closed session'), JSON.stringify(claude.seen.log));
+});
+
+test('/guided-review asks which worktree to open when the mod follows another one than the session\'s, the session\'s first, follows the answer, and asks again once Claude moves the mod', async () => {
+    const first = await session(['First']);
+    const second = await session(['Second'], worktree(first.dir));
+    const claude = await mod(first.dir, { launcher: '/opt/bin/phpstorm', choice: first.dir });
+    const edit = () => claude.fire('tool.call', { tool: 'Edit', file_path: join(second.dir, 'a.txt'), old_string: '2', new_string: 'two' });
+    const guided = async () => { await claude.fire('command.run', { command: 'guided-review', args: '' }); return claude.seen.submitted.at(-1)!; };
+
+    await guided();
+    assert.deepEqual(claude.seen.asked, [], 'no question while the mod follows the session\'s worktree');
+
+    await edit();
+    const asked = await guided();
+    await claude.tool('reply_to_thread', { id: 1, body: 'Here' });
+    const again = await guided();
+
+    assert.deepEqual(claude.seen.asked, ['Which worktree to review?']);
+    assert.deepEqual(claude.seen.options, [[first.dir, second.dir]]);
+    assert.ok(asked.includes(`worktree ${first.dir} `), asked);
+    assert.ok(again.includes(`worktree ${first.dir} `), again);
+    assert.equal(await last(first.id), 'Here', 'the mod follows the worktree chosen: its tools write there');
+
+    await edit();
+    await guided();
+    assert.equal(claude.seen.asked.length, 2, 'a move of the mod asks again');
+});
+
+test('/guided-review keeps the worktree the mod follows when I pick it, without asking again, and submits nothing when the question is dismissed or the answer names neither worktree', async () => {
+    const first = await session(['First']);
+    const second = await session(['Second'], worktree(first.dir));
+    const moved = async (choice?: string) => {
+        const claude = await mod(first.dir, { launcher: '/opt/bin/phpstorm', choice });
+        await claude.fire('tool.call', { tool: 'Edit', file_path: join(second.dir, 'a.txt'), old_string: '2', new_string: 'two' });
+        return claude;
+    };
+
+    const picks = await moved(second.dir);
+    for (let i = 0; i < 2; i++) await picks.fire('command.run', { command: 'guided-review', args: '' });
+    assert.equal(picks.seen.asked.length, 1);
+    assert.equal(picks.seen.submitted.length, 2);
+    for (const text of picks.seen.submitted) assert.ok(text.includes(`worktree ${second.dir} `), text);
+
+    // Undefined dismisses the question. One after the other: the module keeps one state.
+    for (const choice of [undefined, '/elsewhere']) {
+        const claude = await moved(choice);
+        const { text } = await claude.fire('command.run', { command: 'guided-review', args: '' });
+        assert.deepEqual(claude.seen.asked, ['Which worktree to review?']);
+        assert.equal(text, 'claude-reviews: no worktree chosen');
+        assert.deepEqual(claude.seen.submitted, []);
+    }
+});
+
+test('/guided-review does not ask about the worktree open_review opened', async () => {
+    const first = await session([]);
+    const second = await session([], worktree(first.dir));
+    const claude = await mod(first.dir, { launcher: '/opt/bin/phpstorm' });
+
+    await claude.tool('open_review', { worktree: second.dir, where: 'phpstorm' });
+    await claude.fire('command.run', { command: 'guided-review', args: '' });
+
+    assert.deepEqual(claude.seen.asked, []);
+    assert.ok(claude.seen.submitted.at(-1)?.includes(`worktree ${second.dir} `), JSON.stringify(claude.seen.submitted));
 });
 
 test('/guided-review without a PhpStorm launcher submits nothing and says that only PhpStorm shows the guide', async () => {

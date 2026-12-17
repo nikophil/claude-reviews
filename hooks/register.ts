@@ -730,6 +730,8 @@ export const register: Register = on => {
         if (!where) return { deny: 'The user dismissed the question: nothing opened' };
         // The poll, the tools and the wake follow the worktree opened, or its review would say no Claude session runs there.
         enter(found);
+        // Opened on purpose: /guided-review does not ask about it again.
+        picked = true;
         const { error, text } = await open($, main, where);
         if (error) return { deny: error };
         // The URL carries the token: for the user, not for the model.
