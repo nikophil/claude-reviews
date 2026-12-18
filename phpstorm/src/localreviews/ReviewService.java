@@ -149,6 +149,12 @@ public final class ReviewService implements Disposable {
         properties.setValue(GROUP_BY, by.name());
     }
 
+    /** Shows the guide, as /guided-review asks, or else leaves it for the choice made before it, as /review-local asks. */
+    void showGuide(boolean guide) {
+        if (guide) groupBy(GroupBy.GUIDE);
+        else if (groupBy() == GroupBy.GUIDE) groupBy(beforeGuide());
+    }
+
     /** The choice before Group By › Guide, which a session without a guide shows. */
     GroupBy beforeGuide() {
         return GroupBy.valueOf(PropertiesComponent.getInstance(project).getValue(GROUP_BY_BEFORE_GUIDE, GroupBy.DIRECTORY.name()));

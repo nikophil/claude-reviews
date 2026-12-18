@@ -285,6 +285,19 @@ test('/show asks the IDE clients to show the session: the session carries the da
     assert.equal((await api('POST', '/api/sessions/0000000000000000/show', {})).status, 404);
 });
 
+test('/show carries whether the request is for the guide, as /guided-review asks, until a plain one, as /review-local asks', async () => {
+    const { id } = await sessionWithThread();
+    const show = async (body: object) => api('POST', `/api/sessions/${id}/show`, body);
+    const before = (await api('GET', `/api/sessions/${id}`)).body.showGuide;
+
+    const guided = await show({ guide: true });
+    const read = (await api('GET', `/api/sessions/${id}`)).body.showGuide;
+    const plain = await show({});
+
+    assert.deepEqual([before, guided.body.showGuide, read, plain.body.showGuide], [false, true, true, false]);
+    assert.equal((await show({ guide: 'yes' })).status, 400);
+});
+
 test('a Send of some threads publishes only their Pending messages, and still takes its Snapshot', async () => {
     const { dir, id, path } = await sessionWithThread();
     await api('POST', `/api/sessions/${id}/threads`, { author: 'claude', path: 'a.txt', side: 'new', start: 1, end: 1, body: 'And here' });

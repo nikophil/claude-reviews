@@ -72,7 +72,8 @@ Read `BRIEF.md`, `GLOSSARY.md` and `docs/adr/` before changing the code, and nam
   resolves or reopens a thread from its context menu in the tree, opens an Outdated thread, or a Resolved one, in a window of its own, scrolled when long,
   groups its files under their directories, or lists them flat each followed by its directory (Group By › None or Directory, as in the Commit tool window),
   or under the chapters of the Guide (Group By › Guide), in its order, then "Not in the guide", where a file out of the diff that only its threads show goes too, and a chapter without a file of the diff is left out: a chapter counts "2/3 viewed" in the Diff view, and Mark Chapter Viewed, in its context menu, marks its files Viewed;
-  a guide whose `writtenAt` it has not read yet switches Group By to Guide, also after a restart of the IDE, and a session without a guide shows the Group By chosen before that switch, which the menu checks;
+  a request to show the review from `/guided-review` switches Group By to Guide, one from `/review-local` gives back the Group By chosen before that switch, and a guide written meanwhile leaves Group By as it is;
+  a session without a guide shows the Group By chosen before the switch, which the menu checks;
   in Group By › Guide, a pane under the tree shows the narration of the chapter of the selection, else the intent of the guide;
   the diff of a file shows its chapter and the sentence of the file in a line above it, whatever Group By, and a rewritten guide replaces the tab of the diff at the next opening of a file;
   under the counters, a line says on which base and when the guide was written, or that there is none, and warns when the displayed tree differs from the one of the guide;
@@ -142,7 +143,7 @@ The server serves the UI and a JSON API, for the UI and the mod.
 | `POST /api/sessions/<id>/send` `{ tree, threads?, body?, readonly? }` | Send: Snapshot of the displayed tree, then publication of the Pending messages, only those of the threads in `threads` when it is given; `body`, the review message, and `readonly` are kept in `reviews` under the number of the Send when it carries one of them. |
 | `POST /api/sessions/<id>/approve` `{}` | Approve: archives the session, then deletes its refs. |
 | `POST /api/sessions/<id>/guide` `{ intent, diagram, chapters }` | Writes the Guide (`write_guide` for Claude), in place of the previous one: `chapters` is `[{ title, body, files: [{ path, summary? }] }]`; the server adds `on: { ref, base, tree }`, the base of the session and the working tree at that time, as `/tree` gives them, and `writtenAt`. |
-| `POST /api/sessions/<id>/show` `{}` | Asks the IDE clients to show the session: it then carries `showRequestedAt`, the date of the request, kept in memory. |
+| `POST /api/sessions/<id>/show` `{ guide? }` | Asks the IDE clients to show the session, with its guide when `guide` is true: it then carries `showRequestedAt`, the date of the request, and `showGuide`, kept in memory. |
 | `POST /api/sessions/<id>/turn-complete` `{}` | Notifies "Claude replied in N threads", followed by ", M still waiting" if some remain, through `notify-send` (Linux) or `osascript` (macOS). |
 
 - Reading the sessions (`GET /api/sessions`, with or without `worktree`) first closes, like an Approve, each open session whose worktree no longer exists, even with Pending messages; reading a session (`GET /api/sessions/<id>`) closes that one the same way, and an approved session whose placement fails answers without `at`.
@@ -258,7 +259,7 @@ The server serves the UI and a JSON API, for the UI and the mod.
   the mod then follows the worktree chosen, so that the poll, the tools and the wake go there, and the answer holds until Claude moves the mod again; a dismissed question, or an answer under Other that names neither worktree, opens nothing.
 - In an SSH session (`SSH_CONNECTION`, `SSH_CLIENT` or `SSH_TTY`), it does not start a browser and only displays the URL:
   no browser runs on this machine, and the argv of the launcher would show the token to any account (`/proc/<pid>/cmdline`, `ps`).
-- For an IDE, it calls `POST /show`, then runs its launcher on the worktree; the VS Code extension activates its view when `showRequestedAt` changes and is less than 30 s old.
+- For an IDE, it calls `POST /show`, with `guide` for `/guided-review` alone, then runs its launcher on the worktree; the VS Code extension activates its view when `showRequestedAt` changes and is less than 30 s old.
   The PhpStorm plugin activates its tool window when `showRequestedAt` changes and was made at most 2 min before its project began to open, however long the opening then takes:
   the launcher may first start PhpStorm, which asks This Window, New Window or Attach, then whether to trust the project.
 - Any call to the server gives up after 2 s: without an answer, or on a 200 without `threads`, the tools answer `{ deny }` "does not answer", `/review-local` says so, and a poll leaves the state as is;

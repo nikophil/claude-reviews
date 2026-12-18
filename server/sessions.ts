@@ -72,8 +72,8 @@ async function save(session: Session): Promise<void> {
 /** The session as served: what is stored, plus whose turn it is in each thread. */
 /** When a Claude session last read the session of each worktree, by the 2 s poll of the mod, and whether it was Blocked then. */
 const claudeReads = new Map<string, { at: number; blocked: boolean }>();
-/** When /review-local last asked the IDE clients to show each session; a restart forgets it, as a request is for now. */
-const showRequests = new Map<string, string>();
+/** When /review-local or /guided-review last asked the IDE clients to show each session, and whether with its guide; a restart forgets it, as a request is for now. */
+const showRequests = new Map<string, { at: string; guide: boolean }>();
 
 function view(session: Session) {
     const read = claudeReads.get(session.worktree);
@@ -81,7 +81,8 @@ function view(session: Session) {
     const threads = session.threads.map(thread => ({ ...thread, status: status(thread), sentReadonly: sentReadonly(session, thread) }));
     // Blocked matters to the review only while a thread waits for Claude: the clients show it then, and only then.
     const claudeBlocked = claudeSession && read!.blocked && threads.some(thread => thread.status === 'waiting-for-claude');
-    return { ...session, claudeSession, claudeBlocked, showRequestedAt: showRequests.get(session.id) ?? null, threads };
+    const requested = showRequests.get(session.id);
+    return { ...session, claudeSession, claudeBlocked, showRequestedAt: requested?.at ?? null, showGuide: requested?.guide ?? false, threads };
 }
 
 /** Whether the Send that published my last message in the thread was readonly. */
@@ -727,10 +728,11 @@ export async function writeGuide(id: string, input: Record<string, unknown>) {
     return view(session);
 }
 
-/** Asks the IDE clients to show the session: each shows it once it reads a recent request. */
-export async function show(id: string) {
+/** Asks the IDE clients to show the session, with its guide or not: each shows it once it reads a recent request. */
+export async function show(id: string, guide: unknown = false) {
     const session = await writable(id);
-    showRequests.set(id, new Date().toISOString());
+    if (typeof guide !== 'boolean') throw httpError(400, 'guide must be a boolean');
+    showRequests.set(id, { at: new Date().toISOString(), guide });
     return view(session);
 }
 

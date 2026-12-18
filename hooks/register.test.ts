@@ -1648,6 +1648,7 @@ test('/guided-review submits the guide prompt with the base of the session, with
 
     assert.equal(storms(claude, dir), 1, JSON.stringify(claude.seen.run));
     assert.ok((await api('GET', `/api/sessions/${id}`)).showRequestedAt);
+    assert.equal((await api('GET', `/api/sessions/${id}`)).showGuide, true, 'PhpStorm shows the guide');
     assert.equal(guidePrompt(dir, base), `claude-reviews: write the guide of the review of the worktree ${dir} with write_guide: a reading order of its diff, \`git diff ${base}\` and the untracked files, not a hunt for bugs. `
         + 'If you wrote this change in this conversation, write as its author: why, where to slow down, what you did not verify. '
         + 'Otherwise write as its reader: read the description of its PR (gh pr view) and its commits (git log), order the diff by importance, and say where to slow down.');
@@ -1770,13 +1771,17 @@ test('a guide that /guided-review did not ask for opens nothing', async () => {
     assert.equal(storms(claude, dir), 0);
 });
 
-test('/review-local phpstorm submits no prompt', async () => {
-    const { dir } = await session([]);
+test('/review-local phpstorm submits no prompt, and asks for a plain review even once a guide is written', async () => {
+    const { dir, id } = await session([]);
     const claude = await mod(dir, { launcher: '/opt/bin/phpstorm' });
+    await claude.tool('write_guide', guide(['a.txt']));
+    await api('POST', `/api/sessions/${id}/show`, { guide: true });
 
     await claude.fire('command.run', { command: 'review-local', args: 'phpstorm' });
 
     assert.deepEqual(claude.seen.submitted, []);
+    assert.equal(storms(claude, dir), 1);
+    assert.equal((await api('GET', `/api/sessions/${id}`)).showGuide, false);
 });
 
 test('the guide prompt as the first prompt of a Claude session carries the threads waiting in its context', async () => {

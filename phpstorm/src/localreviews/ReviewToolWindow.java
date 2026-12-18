@@ -109,13 +109,18 @@ public final class ReviewToolWindow implements ToolWindowFactory, DumbAware {
         // Before the first poll: the age of a request is told at the opening of the project, however long the opening then takes.
         Instant opened = Instant.now();
         String[] shown = {null};
-        ReviewService.get(toolWindow.getProject()).listen(state -> {
-            // /review-local asked to show the review: once per request.
+        ReviewService service = ReviewService.get(toolWindow.getProject());
+        service.listen(state -> {
+            // /review-local or /guided-review asked to show the review: once per request.
             JsonElement requested = state.session() == null ? null : state.session().get("showRequestedAt");
             if (requested instanceof JsonPrimitive at && !at.getAsString().equals(shown[0])) {
                 shown[0] = at.getAsString();
                 // 2 min: the launcher may first start PhpStorm, which then asks This Window, New Window or Attach, and whether to trust the project; a project opened by hand later leaves an older request.
-                if (Instant.parse(shown[0]).isAfter(opened.minusSeconds(120))) show(toolWindow, state.root());
+                if (Instant.parse(shown[0]).isAfter(opened.minusSeconds(120))) {
+                    // Before the panel reads the same state, its listener being added later.
+                    service.showGuide(state.session().get("showGuide").getAsBoolean());
+                    show(toolWindow, state.root());
+                }
             }
         }, toolWindow.getDisposable());
     }
@@ -333,8 +338,6 @@ public final class ReviewToolWindow implements ToolWindowFactory, DumbAware {
         private final JBScrollPane narrationScroll = new JBScrollPane(narration);
         private final OnePixelSplitter split = new OnePixelSplitter(true, "localreviews.narration", 0.7f);
         private transient String narrated;
-        /** The `writtenAt` of the last guide read: a new one switches Group By to Guide. */
-        private transient String guideSeen;
         private final JPanel header = new JPanel(new VerticalLayout(JBUI.scale(8)));
         private final JPanel empty = new JPanel(new VerticalLayout(JBUI.scale(8)));
         private final JBLabel emptyText = new JBLabel();
@@ -628,13 +631,6 @@ public final class ReviewToolWindow implements ToolWindowFactory, DumbAware {
                 add(header, BorderLayout.NORTH);
                 add(split, BorderLayout.CENTER);
             }
-            // A guide not seen yet, however it was asked, shows its chapters.
-            JsonObject guide = Guide.of(changed.session());
-            if (guide != null && !guide.get("writtenAt").getAsString().equals(guideSeen)) {
-                guideSeen = guide.get("writtenAt").getAsString();
-                service.groupBy(ReviewService.GroupBy.GUIDE);
-                all = true;
-            }
             showGuide();
 
             int[] counts = Placement.counts(changed.session(), null);
@@ -665,7 +661,7 @@ public final class ReviewToolWindow implements ToolWindowFactory, DumbAware {
                 selectBase();
             }
 
-            Object shown = Arrays.asList(changed.files(), changed.session().get("threads"), guide);
+            Object shown = Arrays.asList(changed.files(), changed.session().get("threads"), Guide.of(changed.session()), service.groupBy());
             if (all || !shown.equals(shownKey)) {
                 shownKey = shown;
                 rebuild();

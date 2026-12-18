@@ -91,6 +91,8 @@ class ReviewTest {
         private const val GUIDE = """{ "intent": "Echo 4, and read the long files.", "diagram": "flowchart LR\n  c --> long", "chapters": [
             { "title": "The long files", "body": "Read c.php before long.php.", "files": [{ "path": "src/c.php", "summary": "Sixty lines." }, { "path": "long.php" }] },
             { "title": "The echo", "body": "a.php echoes 4.", "files": [{ "path": "a.php" }] } ] }"""
+        /** The request of /guided-review to show the review; the one of /review-local carries nothing. */
+        private const val GUIDED = """{ "guide": true }"""
         private val repo: Path = Path.of(System.getProperty("repo"))
         private val http: HttpClient = HttpClient.newHttpClient()
         private lateinit var worktree: String
@@ -879,16 +881,19 @@ class ReviewTest {
 
     @Test
     @Order(27)
-    fun `a guide switches Group By to Guide, its chapters in its order then the files it leaves out under Not in the guide, and the line of the guide names its base`() {
+    fun `a guide leaves the tree as it is until guided-review shows it, which switches Group By to Guide, its chapters in its order then the files it leaves out under Not in the guide, and the line of the guide names its base`() {
         // Plain text without a guide.
         frame { x("//div[@class='ActionLink' and contains(@text, 'No guide')]").shouldBe(notEnabled) }
-        post("/api/sessions/${session()["id"].asString}/guide", GUIDE)
+        val id = session()["id"].asString
+        post("/api/sessions/$id/guide", GUIDE)
         frame {
             val tree = tree("//div[@class='Tree']")
+            x("//div[@class='ActionLink' and contains(@text, 'Guide written on Uncommitted changes')]").shouldBe(enabled)
+            assert(tree.getAllTexts().none { it.text == "1. The long files" }) { "the tree without the guide, which nobody asked to show" }
+            post("/api/sessions/$id/show", GUIDED)
             tree.waitOneText("1. The long files")
             val rows = listOf("1. The long files", "c.php", "long.php", "2. The echo", "a.php", "Not in the guide", "next.php", "b.php", "z.php")
             assertEquals(rows, tree.getAllVerticallyOrderedUiText().flatten().map { it.text }.filter { it in rows })
-            x("//div[@class='ActionLink' and contains(@text, 'Guide written on Uncommitted changes')]").shouldBe(enabled)
         }
     }
 
@@ -930,7 +935,7 @@ class ReviewTest {
 
     @Test
     @Order(31)
-    fun `the banner says the code changed since the guide, and Group By › Directory gives the old tree back, until a guide written again switches to Guide`() {
+    fun `the banner says the code changed since the guide, and review-local gives back the tree that guided-review replaced, a guide written again or not`() {
         val banner = "//div[@class='JBLabel' and @text='The code changed since this guide was written']"
         Files.writeString(Path.of(worktree, "w.php"), "<?php\n")
         frame {
@@ -939,11 +944,18 @@ class ReviewTest {
         }
         groupBy("Directory")
         frame { tree("//div[@class='Tree']").waitOneText("src") }
-        post("/api/sessions/${session()["id"].asString}/guide", GUIDE)
+        val id = session()["id"].asString
+        post("/api/sessions/$id/guide", GUIDE)
         frame {
-            tree("//div[@class='Tree']").waitOneText("1. The long files")
+            val tree = tree("//div[@class='Tree']")
             repeat(50) { if (showing(banner)) Thread.sleep(200) }
             assert(!showing(banner)) { "the banner goes with the guide written again" }
+            assert(tree.getAllTexts().any { it.text == "src" }) { "the tree of the directories, which a guide written again leaves" }
+            post("/api/sessions/$id/show", GUIDED)
+            tree.waitOneText("1. The long files")
+            post("/api/sessions/$id/show", "{}")
+            tree.waitOneText("src")
+            assert(tree.getAllTexts().none { it.text == "1. The long files" }) { "the tree of the directories, without the guide" }
         }
         // The Approve step expects the flat tree.
         groupBy("None")
@@ -966,8 +978,6 @@ class ReviewTest {
         awaitGuideTab("the guide written again") { "Echo 5, and read the long files." in it }
         frame { x(link).click() }
         assertEquals(1, driver.withContext(OnDispatcher.EDT) { guideTabs().size }, "one tab of the guide, which the line selects again")
-        // The Approve step expects the flat tree, which the guide written again switched to Guide.
-        groupBy("None")
     }
 
     @Test
@@ -1012,9 +1022,11 @@ class ReviewTest {
 
     @Test
     @Order(Int.MAX_VALUE)
-    fun `a session without a guide lists its files as chosen before a guide switched Group By to Guide`() {
-        // The Group By step of the guide left the tree flat: a guide on a new session switches it to Guide.
-        post("/api/sessions/${post("/api/sessions", """{ "worktree": "$worktree" }""")["id"].asString}/guide", GUIDE)
+    fun `a session without a guide lists its files as chosen before guided-review switched Group By to Guide`() {
+        // The Group By step of the guide left the tree flat: the guide of a new session, once shown, switches it to Guide.
+        val id = post("/api/sessions", """{ "worktree": "$worktree" }""")["id"].asString
+        post("/api/sessions/$id/guide", GUIDE)
+        post("/api/sessions/$id/show", GUIDED)
         frame { tree("//div[@class='Tree']").waitOneText("1. The long files") }
         post("/api/sessions/${session()["id"].asString}/approve", "{}")
         post("/api/sessions", """{ "worktree": "$worktree" }""")

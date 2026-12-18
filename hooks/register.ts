@@ -207,10 +207,10 @@ async function vscode($: EngineInterface): Promise<string> {
     return found.stdout.trim();
 }
 
-/** Asks the IDEs to show the session, then runs the launcher on the worktree; the error of the server, if any. */
+/** Asks PhpStorm to show the session with its guide, then runs the launcher on the worktree; the error of the server, if any. */
 async function show($: EngineInterface, session: string, launcher: string, worktree: string): Promise<string | undefined> {
     // The request first: the IDE shows the review at its first poll, even in a project the launcher is opening.
-    const shown = await api($, 'POST', `/api/sessions/${session}/show`, {});
+    const shown = await api($, 'POST', `/api/sessions/${session}/show`, { guide: true });
     if (shown.status !== 200) return shown.body.error;
     await detach($, [launcher, worktree]);
 }

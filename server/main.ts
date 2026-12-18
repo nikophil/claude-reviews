@@ -253,7 +253,7 @@ async function route(method: string, { pathname: path, searchParams }: URL, body
         case 'POST viewed/': return exclusive(() => markViewed(id, body));
         case 'POST approve/': return exclusive(() => approve(id));
         case 'POST guide/': return exclusive(() => writeGuide(id, body));
-        case 'POST show/': return show(id);
+        case 'POST show/': return show(id, body.guide);
         case 'POST turn-complete/': {
             const session = await getSession(id);
             notify(notification(replies(session)));
