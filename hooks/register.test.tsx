@@ -1,7 +1,7 @@
 // Run by `npm run test:mod` (`claude plugin test`), in the engine's own kit; `.tsx` keeps it out of `node --test`.
 import { expect, mock, test } from 'claude-code/testing';
 
-test('once the mod starts, its four tools are registered not deferred, and /review-local exists', async ($, on) => {
+test('once the mod starts, its five tools are registered not deferred, and /review-local and /guided-review exist', async ($, on) => {
     const tools: { name: string; isDeferred?: boolean }[] = [];
     const commands: string[] = [];
     on('session.start', (_, e) => ({ cwd: e.cwd }));
@@ -16,7 +16,7 @@ test('once the mod starts, its four tools are registered not deferred, and /revi
     await $.session.start({ cwd: '/work/src', surface: null, isInteractive: false });
 
     expect(tools.map(({ name, isDeferred }) => [name, isDeferred])).toEqual([
-        ['list_open_threads', false], ['reply_to_thread', false], ['open_thread', false], ['open_review', false],
+        ['list_open_threads', false], ['reply_to_thread', false], ['open_thread', false], ['open_review', false], ['write_guide', false],
     ]);
-    expect(commands).toEqual(['review-local']);
+    expect(commands).toEqual(['review-local', 'guided-review']);
 });

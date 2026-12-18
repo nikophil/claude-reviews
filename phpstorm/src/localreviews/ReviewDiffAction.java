@@ -58,6 +58,7 @@ import com.intellij.openapi.vfs.VfsUtil;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.ui.AnimatedIcon;
 import com.intellij.ui.ClientProperty;
+import com.intellij.ui.EditorNotificationPanel;
 import com.intellij.ui.components.JBCheckBox;
 import com.intellij.ui.components.JBLabel;
 import com.intellij.ui.components.JBScrollPane;
@@ -107,7 +108,7 @@ public final class ReviewDiffAction extends DumbAwareAction {
      * The diff of the review opened last: its tab is reused while it is open and shows the same files of the same session against the same base,
      * else replaced, rather than left with the files and the buttons of a diff gone.
      */
-    private record Opened(ChainDiffVirtualFile file, String session, String base, List<String> paths, List<Target> targets) {}
+    private record Opened(ChainDiffVirtualFile file, String session, String base, String guide, List<String> paths, List<Target> targets) {}
 
     private static final Key<Opened> OPENED = Key.create("localreviews.Opened");
 
@@ -137,6 +138,9 @@ public final class ReviewDiffAction extends DumbAwareAction {
             JsonObject diff = Server.get("/api/sessions/" + id + "/diff");
             String root = session.get("worktree").getAsString();
             String base = diff.get("base").getAsString();
+            JsonObject guide = Guide.of(session);
+            // ponytail: the line above a diff is made with its request; a rewritten guide shows at the next opening of a file, which replaces the tab.
+            String written = guide == null ? "" : guide.get("writtenAt").getAsString();
             List<DiffRequestProducer> files = new ArrayList<>();
             List<String> paths = new ArrayList<>();
             List<Target> targets = new ArrayList<>();
@@ -148,7 +152,7 @@ public final class ReviewDiffAction extends DumbAwareAction {
                 Target target = new Target();
                 paths.add(path(file));
                 targets.add(target);
-                files.add(producer(project, new Review(id, root, base, path(file)), status(file), target));
+                files.add(producer(project, new Review(id, root, base, path(file)), status(file), Guide.line(guide, path(file)), target));
             }
             int index = at;
             Pair<Side, Integer> scroll = line > 0 ? Pair.create(side, line - 1) : null;
@@ -164,7 +168,7 @@ public final class ReviewDiffAction extends DumbAwareAction {
                     return;
                 }
                 Opened last = project.getUserData(OPENED);
-                if (last != null && last.session().equals(id) && last.base().equals(base) && last.paths().equals(paths) && reuse(project, last, index, scroll, focus)) return;
+                if (last != null && last.session().equals(id) && last.base().equals(base) && last.guide().equals(written) && last.paths().equals(paths) && reuse(project, last, index, scroll, focus)) return;
                 if (last != null) FileEditorManager.getInstance(project).closeFile(last.file());
                 targets.get(index).line = scroll;
                 SimpleDiffRequestChain chain = SimpleDiffRequestChain.fromProducers(files, index);
@@ -175,7 +179,7 @@ public final class ReviewDiffAction extends DumbAwareAction {
                     actions.getAction("localreviews.PreviousThread"), actions.getAction("localreviews.NextThread"), Separator.getInstance(),
                     viewed(project, id), new Blocked(id), send(project, id), approve(project, id)));
                 ChainDiffVirtualFile file = new ChainDiffVirtualFile(chain, TITLE);
-                project.putUserData(OPENED, new Opened(file, id, base, paths, targets));
+                project.putUserData(OPENED, new Opened(file, id, base, written, paths, targets));
                 DiffEditorTabFilesManager.getInstance(project).showDiffFile(file, focus);
             }, project.getDisposed());
         });
@@ -233,8 +237,8 @@ public final class ReviewDiffAction extends DumbAwareAction {
         return false;
     }
 
-    /** Loads one file only when the diff shows it, scrolled to the line of its `target`. */
-    private static DiffRequestProducer producer(Project project, Review review, String status, Target target) {
+    /** Loads one file only when the diff shows it, scrolled to the line of its `target`, under the `line` of the guide, if any. */
+    private static DiffRequestProducer producer(Project project, Review review, String status, String line, Target target) {
         FileType type = FileTypeManager.getInstance().getFileTypeByFileName(review.path());
         return new DiffRequestProducer() {
             @Override
@@ -268,6 +272,11 @@ public final class ReviewDiffAction extends DumbAwareAction {
                 request.putUserData(DiffUserDataKeys.FORCE_READ_ONLY_CONTENTS, new boolean[] {true, false});
                 request.putUserData(Review.KEY, review);
                 request.putUserData(DiffUserDataKeys.SCROLL_TO_LINE, target.line);
+                if (line != null) request.putUserData(DiffUserDataKeys.NOTIFICATION_PROVIDERS, List.of(viewer -> {
+                    EditorNotificationPanel notice = new EditorNotificationPanel(EditorNotificationPanel.Status.Info);
+                    notice.setText(line);
+                    return notice;
+                }));
                 target.made = request;
                 return request;
             }
@@ -299,7 +308,7 @@ public final class ReviewDiffAction extends DumbAwareAction {
             public void setSelected(AnActionEvent event, boolean viewed) {
                 Review review = review(event);
                 if (review == null) return;
-                markViewed(project, id, review.path(), viewed, ReviewService.get(project)::refresh);
+                markViewed(project, id, List.of(review.path()), viewed, ReviewService.get(project)::refresh);
                 String next = viewed ? ReviewToolWindow.viewedNext(project, review.path()) : null;
                 if (next == null) return;
                 // The tab where I clicked shows it, whatever the files the diff of the session has since; a file it has not opens as a click opens it.
@@ -323,17 +332,20 @@ public final class ReviewDiffAction extends DumbAwareAction {
     }
 
     /**
-     * Marks `path` Viewed, or no longer, on the tree of the working tree, once its documents are saved, then runs `done` off the EDT:
+     * Marks the `paths` Viewed, or no longer, on the tree of the working tree, once its documents are saved, then runs `done` off the EDT:
      * what I viewed is the file as it is now. Needs the write-intent lock.
      */
-    static void markViewed(Project project, String id, String path, boolean viewed, Runnable done) {
+    static void markViewed(Project project, String id, List<String> paths, boolean viewed, Runnable done) {
         FileDocumentManager.getInstance().saveAllDocuments();
         background(project, () -> {
-            JsonObject body = new JsonObject();
-            body.addProperty("path", path);
-            body.add("tree", Server.get("/api/sessions/" + id + "/tree").get("tree"));
-            body.addProperty("viewed", viewed);
-            Server.post("/api/sessions/" + id + "/viewed", body);
+            JsonElement tree = Server.get("/api/sessions/" + id + "/tree").get("tree");
+            for (String path : paths) {
+                JsonObject body = new JsonObject();
+                body.addProperty("path", path);
+                body.add("tree", tree);
+                body.addProperty("viewed", viewed);
+                Server.post("/api/sessions/" + id + "/viewed", body);
+            }
             done.run();
         });
     }

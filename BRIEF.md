@@ -50,9 +50,11 @@ Structural decisions: [docs/adr/](docs/adr/).
    the Approve, or the worktree's disappearance, deletes these refs ([ADR 0002](docs/adr/0002-snapshots-in-hidden-refs.md)).
 4. **The Claude Code mod**, shipped as a plugin (`hooks/hooks.json` → `"modules"`):
    - it registers the tools `list_open_threads()`, which returns in full the threads not Resolved, Waiting for Claude or where Claude spoke last,
-     `reply_to_thread(id, body)`, `open_thread(file, side, lines, body)` and `open_review(worktree, where)`, as well as the `/review-local` command,
+     `reply_to_thread(id, body)`, `open_thread(file, side, lines, body)`, `open_review(worktree, where)` and `write_guide(intent, diagram, chapters)`, as well as the `/review-local` command,
      which opens the worktree's session in PhpStorm, VS Code or the browser, and asks which one when one of these IDEs is installed;
      in a repository of several worktrees, Claude opens the one the conversation is about, and asks me when it cannot tell;
+     and the `/guided-review` command, which asks Claude for the Guide of the session, then opens it in PhpStorm, which alone shows it ([ADR 0008](docs/adr/0008-the-server-stores-the-guide-phpstorm-alone-shows-it.md));
+     when Claude moved the mod to another worktree of the repository than the Claude session's, `/guided-review` first asks which worktree to review, and follows it;
    - it links the Claude session to its Session by the worktree's path (`git rev-parse --show-toplevel` on the `cwd`);
    - without an open session, `open_thread` opens one; a closed session refuses Claude's messages, and the mod then stops relaunching Claude;
    - it polls the server, and on a Send injects "N threads are waiting for you" with `$.prompt.submit`;

@@ -696,7 +696,6 @@ final class ThreadView extends JPanel implements Disposable {
      * Its text selects with the mouse and copies by its context menu, without the focus that would hand the keys to the editor around.
      */
     private JBHtmlPane body(Project project, String markdown) {
-        String html = ReadAction.computeBlocking(() -> DocMarkdownToHtmlConverter.convert(project, escapeHtml(markdown)));
         JBHtmlPane body = new JBHtmlPane() {
             private static final long serialVersionUID = 1L;
 
@@ -708,9 +707,7 @@ final class ThreadView extends JPanel implements Disposable {
             }
         };
         Disposer.register(this, body);
-        // As in the web page: an image shows nothing, rather than loading its URL.
-        // ponytail: when its parser fails, the converter shows the markdown itself as HTML, code included; withoutLoads still keeps Swing from loading anything.
-        body.setText(withoutLoads(IMAGE.matcher(html).replaceAll("")));
+        body.setText(html(project, markdown));
         body.setEditable(false);
         body.setFocusable(false);
         body.setOpaque(false);
@@ -733,6 +730,14 @@ final class ThreadView extends JPanel implements Disposable {
         menu.add(copy);
         body.setComponentPopupMenu(menu);
         return body;
+    }
+
+    /** The HTML of a markdown body, as a message shows it: raw HTML escaped, images dropped, nothing loaded. */
+    static String html(Project project, String markdown) {
+        String html = ReadAction.computeBlocking(() -> DocMarkdownToHtmlConverter.convert(project, escapeHtml(markdown)));
+        // As in the web page: an image shows nothing, rather than loading its URL.
+        // ponytail: when its parser fails, the converter shows the markdown itself as HTML, code included; withoutLoads still keeps Swing from loading anything.
+        return withoutLoads(IMAGE.matcher(html).replaceAll(""));
     }
 
     /**

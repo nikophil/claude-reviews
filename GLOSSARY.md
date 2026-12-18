@@ -67,6 +67,20 @@ What shows me a session and writes to it for me: the page in a browser, or an ID
 A client talks only to the server's HTTP API; the Claude side, for its part, goes through the mod.
 _Avoid_: front end, tool
 
+### Guide
+
+**Guide**:
+The reading order of a session's diff, which Claude writes on request: an intent, one diagram, and chapters; only the PhpStorm client shows it.
+A session has one, replaced at each writing, written on the session's base at that time; an approved or closed session keeps it.
+It never waits for Claude nor wakes it: a thread, or the review message, disputes it.
+A guided review is the `/guided-review` command: Claude writes the guide, then PhpStorm opens the session.
+_Avoid_: tour, step
+
+**Chapter**:
+A part of a guide: a title, its narration, and whole files of the diff, each file in one chapter only.
+The files of the diff that no chapter places are "Not in the guide".
+_Avoid_: section, step
+
 ### Threads
 
 **Thread**:
