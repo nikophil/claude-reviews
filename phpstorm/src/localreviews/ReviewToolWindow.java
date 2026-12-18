@@ -118,7 +118,8 @@ public final class ReviewToolWindow implements ToolWindowFactory, DumbAware {
                 // 2 min: the launcher may first start PhpStorm, which then asks This Window, New Window or Attach, and whether to trust the project; a project opened by hand later leaves an older request.
                 if (Instant.parse(shown[0]).isAfter(opened.minusSeconds(120))) {
                     // Before the panel reads the same state, its listener being added later.
-                    service.showGuide(state.session().get("showGuide").getAsBoolean());
+                    // A server before 0.13.0, left running by an older Claude session, sends no showGuide: a plain request.
+                    service.showGuide(state.session().get("showGuide") instanceof JsonPrimitive guide && guide.getAsBoolean());
                     show(toolWindow, state.root());
                 }
             }
