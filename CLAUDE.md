@@ -57,7 +57,7 @@ Read `BRIEF.md`, `GLOSSARY.md` and `docs/adr/` before changing the code, and nam
 - `ui/logo.svg`: the logo, favicon of the page, image at the top of `README.md`, and icon of the PhpStorm plugin, which `phpstorm/build.sh` copies to `META-INF/pluginIcon.svg`.
 - `e2e/`: Playwright tests.
 - `.claude-plugin/`: the `local-reviews` plugin (the `claude-` prefix is reserved for Anthropic) and the marketplace of this repository; the version of the plugin is the one of the server, of the PhpStorm plugin and of the VS Code extension.
-  Any change to `server/` or `ui/` bumps it, and its merge releases it: the mod keeps an already running server of the same version.
+  Any change to `server/` or `ui/` bumps it, and its merge releases it: the mod keeps an already running server of the same version, unless its code is older, which only happens in development.
 - `hooks/register.ts`: the mod, which registers the tools and `/review-local`, starts the server, polls the session every 2 s and wakes Claude; `$` is only passed there to functions declared at the top of the file.
 - `hooks/watch.ts`: the decisions of the mod (wake, relaunch, stay silent, resume after a `{ drop }`), and the sockets listening on a port read from `/proc/net/tcp`, as pure functions.
 - `phpstorm/`: the PhpStorm plugin, in Java and Swing: the "Claude Reviews" tool window (base, Send, Approve, changed files and their threads), the threads in the editor and in the diff of the IDE;
@@ -117,7 +117,7 @@ The server serves the UI and a JSON API, for the UI and the mod.
 
 | Route | Role |
 | --- | --- |
-| `GET /api/health` | `{ app: "claude-reviews", version }`, the version of `.claude-plugin/plugin.json`; the only route without a token, for the liveness check. |
+| `GET /api/health` | `{ app: "claude-reviews", version, codeDate }`, the version of `.claude-plugin/plugin.json`, and the last change of a file of `server/` (`mtimeMs`) when the server started; the only route without a token, for the liveness check. |
 | `GET /api/me` | `{ login, name }`, for the avatars of my messages: my login on github.com (`gh api --hostname github.com user --jq .login`) and `git config --global --includes user.name`, each `null` on failure or beyond 2 s. |
 | `POST /api/shutdown` `{}` | Stops the server: it stops listening before answering. |
 | `GET /api/sessions` | The open sessions, for Reviews: `[{ id, worktree, repo, branch, waitingForClaude, updatedAt }]`, Waiting for Claude first, then the rest, the most recently active first on a tie. |
@@ -214,6 +214,8 @@ The server serves the UI and a JSON API, for the UI and the mod.
 - Each call to the server carries the token in `Authorization: Bearer <token>`; a server of another account, which has another token, rejects it.
   It no longer calls a port that another account has taken since: the tools say so, and the mod starts a server of its own.
 - It stops an older version of claude-reviews through `POST /api/shutdown` then starts it again; it uses a newer version as is, so that two Claude sessions of different versions do not stop each other's server.
+  It stops the same way a server of its own version whose `codeDate` is older than the files of its own `server/`, or absent: two branches in development carry the same version.
+  It compares them when a Claude session starts, or when it starts a server again: a change of `server/` meanwhile waits for the next Claude session.
 - When the port of the `endpoint`, held by its account, answers something other than claude-reviews, or does not answer within 2 s, nothing starts: the mod reports it through `$.ui.log`, a line of the transcript that the model does not read, and polls anyway.
 - `list_open_threads()` returns `worktree`, the root its files are relative to, `base`, the commit of the base of the session, and, except for Resolved threads and threads without a published message, the id, the status, `outdated`, the file, the side, the range re-anchored on this base on the `old` side and on the working tree on the `new` side (the one of the Anchor if it is Outdated), the lines of the Anchor and the published messages.
 - It also returns `review`, `{ body, readonly }` of a review message that no prompt gave the main conversation yet, `null` without one or in a subagent, which it then gives once, and per thread `readonly`:
