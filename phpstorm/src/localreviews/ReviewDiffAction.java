@@ -58,7 +58,6 @@ import com.intellij.openapi.vfs.VfsUtil;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.ui.AnimatedIcon;
 import com.intellij.ui.ClientProperty;
-import com.intellij.ui.EditorNotificationPanel;
 import com.intellij.ui.components.JBCheckBox;
 import com.intellij.ui.components.JBLabel;
 import com.intellij.ui.components.JBScrollPane;
@@ -75,6 +74,7 @@ import java.awt.Cursor;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
@@ -139,12 +139,15 @@ public final class ReviewDiffAction extends DumbAwareAction {
             String root = session.get("worktree").getAsString();
             String base = diff.get("base").getAsString();
             JsonObject guide = Guide.of(session);
-            // ponytail: the line above a diff is made with its request; a rewritten guide shows at the next opening of a file, which replaces the tab.
+            // ponytail: the banner above a diff is made with the tab; a rewritten guide shows at the next opening of a file, which replaces the tab.
             String written = guide == null ? "" : guide.get("writtenAt").getAsString();
             List<DiffRequestProducer> files = new ArrayList<>();
             List<String> paths = new ArrayList<>();
             List<Target> targets = new ArrayList<>();
             int at = path == null ? 0 : -1;
+            List<String> all = new ArrayList<>();
+            for (JsonElement file : diff.getAsJsonArray("files")) all.add(path(file));
+            ChapterBanner.Place place = guide == null ? null : new ChapterBanner.Place(guide, all, paths, new HashMap<>());
             for (JsonElement file : diff.getAsJsonArray("files")) {
                 // The diff viewer shows no text of a binary file.
                 if (file.getAsJsonObject().get("binary").getAsBoolean()) continue;
@@ -152,7 +155,7 @@ public final class ReviewDiffAction extends DumbAwareAction {
                 Target target = new Target();
                 paths.add(path(file));
                 targets.add(target);
-                files.add(producer(project, new Review(id, root, base, path(file)), status(file), Guide.line(guide, path(file)), target));
+                files.add(producer(project, new Review(id, root, base, path(file)), status(file), place, target));
             }
             int index = at;
             Pair<Side, Integer> scroll = line > 0 ? Pair.create(side, line - 1) : null;
@@ -237,8 +240,8 @@ public final class ReviewDiffAction extends DumbAwareAction {
         return false;
     }
 
-    /** Loads one file only when the diff shows it, scrolled to the line of its `target`, under the `line` of the guide, if any. */
-    private static DiffRequestProducer producer(Project project, Review review, String status, String line, Target target) {
+    /** Loads one file only when the diff shows it, scrolled to the line of its `target`, under the banner of its chapter in `place`, null without a guide. */
+    private static DiffRequestProducer producer(Project project, Review review, String status, ChapterBanner.Place place, Target target) {
         FileType type = FileTypeManager.getInstance().getFileTypeByFileName(review.path());
         return new DiffRequestProducer() {
             @Override
@@ -272,11 +275,7 @@ public final class ReviewDiffAction extends DumbAwareAction {
                 request.putUserData(DiffUserDataKeys.FORCE_READ_ONLY_CONTENTS, new boolean[] {true, false});
                 request.putUserData(Review.KEY, review);
                 request.putUserData(DiffUserDataKeys.SCROLL_TO_LINE, target.line);
-                if (line != null) request.putUserData(DiffUserDataKeys.NOTIFICATION_PROVIDERS, List.of(viewer -> {
-                    EditorNotificationPanel notice = new EditorNotificationPanel(EditorNotificationPanel.Status.Info);
-                    notice.setText(line);
-                    return notice;
-                }));
+                if (place != null) request.putUserData(DiffUserDataKeys.NOTIFICATION_PROVIDERS, List.of(viewer -> new ChapterBanner(project, place, review.path(), viewer)));
                 target.made = request;
                 return request;
             }

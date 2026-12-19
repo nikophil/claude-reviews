@@ -248,6 +248,7 @@ final class PlacementCheck {
         DefaultMutableTreeNode chapters = files("a.php", "long.php", "next.php", "src/c.php", "z.php");
         Guide.group(chapters, guide);
         check(tree(chapters, "").equals("""
+            Résumé
             The long files
               c.php
                 #1
@@ -261,11 +262,12 @@ final class PlacementCheck {
                 #1
               z.php
                 #1
-            """), "the chapters in the order of the guide, each file in the order of its chapter, a chapter without a file left out, then the files left out in their order");
-        check(((Guide.Chapter) ((DefaultMutableTreeNode) chapters.getChildAt(1)).getUserObject()).number() == 3, "a chapter keeps its number in the guide");
+            """), "the summary, then the chapters in the order of the guide, each file in the order of its chapter, a chapter without a file left out, then the files left out in their order");
+        check(((Guide.Chapter) ((DefaultMutableTreeNode) chapters.getChildAt(2)).getUserObject()).number() == 3, "a chapter keeps its number in the guide");
         DefaultMutableTreeNode placed = files("a.php", "src/c.php");
         Guide.group(placed, guide);
         check(tree(placed, "").equals("""
+            Résumé
             The long files
               c.php
                 #1
@@ -278,6 +280,7 @@ final class PlacementCheck {
         ((JsonObject) ((DefaultMutableTreeNode) unchanged.getChildAt(1)).getUserObject()).addProperty("status", "unchanged");
         Guide.group(unchanged, guide);
         check(tree(unchanged, "").equals("""
+            Résumé
             The echo
               a.php
                 #1
@@ -288,7 +291,17 @@ final class PlacementCheck {
         check("Chapter 1 of 3 · The long files — Sixty lines.".equals(Guide.line(guide, "src/c.php")), "the line above the diff, with the sentence of the file");
         check("Chapter 1 of 3 · The long files".equals(Guide.line(guide, "long.php")), "the line above the diff of a file without a sentence");
         check("Not in the guide".equals(Guide.line(guide, "z.php")), "the line above the diff of a file the guide leaves out");
-        check(Guide.line(null, "a.php") == null, "no line without a guide");
+        List<String> shown = List.of("a.php", "long.php", "src/c.php", "z.php");
+        check(Guide.chapter(guide, "a.php") == 2 && Guide.chapter(guide, "z.php") == -1, "the chapter that places a file, none for a file left out");
+        check(Guide.files(guide, 0, shown).equals(List.of("src/c.php", "long.php")) && Guide.files(guide, 1, shown).isEmpty(), "the files of a chapter in its order, those of the diff only");
+        check(Guide.next(guide, 0, 1, shown) == 2 && Guide.next(guide, 2, -1, shown) == 0, "the next and the previous chapter, over one without a file of the diff");
+        check(Guide.next(guide, 2, 1, shown) == -1 && Guide.next(guide, 0, -1, shown) == -1, "no chapter after the last nor before the first");
+        check(Guide.narration(guide, "src/c.php", shown, "long.php"::equals).equals("""
+            Read c.php first.
+
+            - ☐ **`c.php`** — Sixty lines.
+            - ☑ [`long.php`](localreviews:1)
+            """), "the text of the banner: the body of the chapter, then its files, a link to each but the one shown, marked when Viewed");
 
         JsonObject document = JsonParser.parseString("""
             { "intent": "Echo 4.", "diagram": "flowchart LR\\n  c --> long", "chapters": [

@@ -72,10 +72,13 @@ Read `BRIEF.md`, `GLOSSARY.md` and `docs/adr/` before changing the code, and nam
   resolves or reopens a thread from its context menu in the tree, opens an Outdated thread, or a Resolved one, in a window of its own, scrolled when long,
   groups its files under their directories, or lists them flat each followed by its directory (Group By › None or Directory, as in the Commit tool window),
   or under the chapters of the Guide (Group By › Guide), in its order, then "Not in the guide", where a file out of the diff that only its threads show goes too, and a chapter without a file of the diff is left out: a chapter counts "2/3 viewed" in the Diff view, and Mark Chapter Viewed, in its context menu, marks its files Viewed;
-  a request to show the review from `/guided-review` switches Group By to Guide, one from `/review-local` gives back the Group By chosen before that switch, and a guide written meanwhile leaves Group By as it is;
+  a request to show the review from `/guided-review` switches Group By to Guide and "Open files in" to Diff, which alone has the banner of the chapters, and opens the Guide tab, one from `/review-local` gives back the Group By chosen before that switch, "Open files in" left as it is, and a guide written meanwhile leaves Group By as it is;
   a session without a guide shows the Group By chosen before the switch, which the menu checks;
-  in Group By › Guide, a pane under the tree shows the narration of the chapter of the selection, else the intent of the guide;
-  the diff of a file shows its chapter and the sentence of the file in a line above it, whatever Group By, and a rewritten guide replaces the tab of the diff at the next opening of a file;
+  in Group By › Guide, the tree starts with "0. Résumé", which opens the Guide tab, and in the Diff view a click on a chapter opens its first file;
+  the diff of a file shows above it, whatever Group By, the banner of its chapter (`ChapterBanner`): its narration, its files as links, marked when Viewed, then links to the previous and the next chapter and to the Guide tab;
+  the banner is unfolded on the first file of the chapter and one line on the others, with the sentence of the file, until a click on its title chooses for the whole chapter;
+  in the Editor view, which has no banner, a pane under the tree shows the narration of the chapter of the selection, else the intent of the guide;
+  a rewritten guide replaces the tab of the diff at the next opening of a file;
   under the counters, a line says on which base and when the guide was written, or that there is none, and warns when the displayed tree differs from the one of the guide;
   a click on that line opens the whole guide in a read-only editor tab, `Guide.md`, on the Markdown preview alone, whose text a new guide replaces and which an Approve, a closed review or a session without a guide closes;
   and offers Suggest Change, Comment on File and Copy Threads as Markdown, in the same format as the web UI;
