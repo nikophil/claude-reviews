@@ -409,11 +409,16 @@ class ReviewTest {
     @Order(8)
     fun `in the side-by-side diff, a click or a drag over the line numbers opens a thread on that side, which keeps the text typed in it`() {
         frame {
-            // The two editors of the diff of step 6, left then right: the editor of a.php is in a tab behind it.
-            val gutters = xx("//div[@class='EditorGutterComponentImpl']", GutterUiComponent::class.java).list()
+            // The editors of the diff of step 6, left then right: the editor of a.php is in a tab behind it.
+            fun gutters() = xx("//div[@class='EditorGutterComponentImpl']", GutterUiComponent::class.java).list()
                 .filter { it.component.isShowing() }.sortedBy { it.getLocationOnScreen().x }
-            assertEquals(2, gutters.size, "the gutters of the diff")
-            val (left, right) = gutters
+            val base = get("/api/sessions/${session()["id"].asString}/tree")["base"].asString.take(7)
+            for ((view, sides) in listOf("Unified" to 1, "Side-by-side" to 2)) {
+                x("//div[@class='SegmentedButton' and contains(@action, '$view')]").click()
+                awaitDrawn("the $view diff") { gutters().size == sides }
+                for (title in listOf(base, "Working tree")) assert(!draws(title)) { "no title $title above the $view diff" }
+            }
+            val (left, right) = gutters()
             right.waitOneText("3").click()
             keyboard { typeText("Why 1 and 3?") }
             // The new thread moves to the lines dragged over, with the text typed in it.

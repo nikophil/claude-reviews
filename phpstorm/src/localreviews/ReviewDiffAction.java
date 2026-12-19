@@ -270,7 +270,8 @@ public final class ReviewDiffAction extends DumbAwareAction {
                 // A file Claude just rewrote: its document would show its old text, a diff without change, until the IDE notices.
                 if (file != null) VfsUtil.markDirtyAndRefresh(false, false, false, file);
                 DiffContent right = file == null ? contents.createEmpty() : ReadAction.computeBlocking(() -> contents.create(project, file));
-                SimpleDiffRequest request = new SimpleDiffRequest(review.path(), left, right, review.base().substring(0, 7), "Working tree");
+                // No title above the sides: the tool window names the base, and the unified view would stack both over the code.
+                SimpleDiffRequest request = new SimpleDiffRequest(review.path(), left, right, null, null);
                 // The base is read only, the working tree is the file itself.
                 request.putUserData(DiffUserDataKeys.FORCE_READ_ONLY_CONTENTS, new boolean[] {true, false});
                 request.putUserData(Review.KEY, review);
