@@ -223,9 +223,14 @@ async function storm($: EngineInterface): Promise<void> {
     if (error) $.ui.log(`claude-reviews: ${error}`);
 }
 
-/** Runs `argv` detached, its output dropped; it outlives this Claude session, as the server does. */
+/**
+ * Runs `argv` detached, its output dropped; it outlives this Claude session, as the server does.
+ * A terminal that outlives the desktop session (tmux, Orca) keeps its old X cookie, with which the browser built into PhpStorm dies:
+ * XAUTHORITY comes from the user manager of systemd, when it is on the same DISPLAY, which an X display forwarded by SSH is not.
+ */
 async function detach($: EngineInterface, argv: string[]): Promise<void> {
-    await $.process.run(['/bin/sh', '-c', `trap '' HUP; nohup "$@" >/dev/null 2>&1 </dev/null &`, 'claude-reviews', ...argv], { cwd: $.plugin.root });
+    const cookie = `now=$(systemctl --user show-environment 2>/dev/null); if printf '%s\\n' "$now" | grep -qxF "DISPLAY=$DISPLAY"; then x=$(printf '%s\\n' "$now" | sed -n 's/^XAUTHORITY=//p'); [ -z "$x" ] || export XAUTHORITY="$x"; fi`;
+    await $.process.run(['/bin/sh', '-c', `${cookie}; trap '' HUP; nohup "$@" >/dev/null 2>&1 </dev/null &`, 'claude-reviews', ...argv], { cwd: $.plugin.root });
 }
 
 /** Whether another account listens on `port`, as /proc/net/tcp tells every account; false without /proc (macOS) or uid, a machine of one account. */

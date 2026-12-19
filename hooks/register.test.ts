@@ -1178,6 +1178,26 @@ test('/review-local compares an answer typed under Other without case', async ()
     assert.match(command.text, /opened in PhpStorm/);
 });
 
+test('the launcher gets the X cookie of the desktop session running now, unless its display is another one', async () => {
+    const { dir } = await session([]);
+    const claude = await mod(dir, { launcher: '/opt/bin/phpstorm' });
+    await claude.fire('command.run', { command: 'review-local', args: 'phpstorm' });
+    const script = claude.seen.run.find(argv => argv.includes('/opt/bin/phpstorm'))![2];
+    const bin = mkdtempSync(join(tmpdir(), 'cr-x-'));
+    writeFileSync(join(bin, 'systemctl'), '#!/bin/sh\nprintf "DISPLAY=:0\\nXAUTHORITY=/run/new\\n"\n', { mode: 0o755 });
+    // `wait` for the launcher, which the script leaves in the background, its output dropped.
+    const cookie = (display: string) => {
+        const out = join(bin, 'out');
+        const ran = spawnSync('/bin/sh', ['-c', `${script}\nwait`, 'claude-reviews', '/bin/sh', '-c', 'printf %s "$XAUTHORITY" > "$1"', 'sh', out], { env: { PATH: `${bin}:${process.env.PATH}`, DISPLAY: display, XAUTHORITY: '/run/old' } });
+        assert.equal(ran.status, 0);
+        return readFileSync(out, 'utf8');
+    };
+    assert.equal(cookie(':0'), '/run/new', 'Claude runs in a terminal older than the desktop session');
+    assert.equal(cookie('localhost:10.0'), '/run/old', 'an X display forwarded by SSH');
+    writeFileSync(join(bin, 'systemctl'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    assert.equal(cookie(':0'), '/run/old', 'no user manager of systemd');
+});
+
 test('/review-local looks the launcher up and runs it from the plugin\'s root, by nohup and immune to SIGHUP, so that PhpStorm outlives the Claude session', async () => {
     const { dir } = await session([]);
     const claude = await mod(dir, { launcher: '/opt/bin/phpstorm' });
