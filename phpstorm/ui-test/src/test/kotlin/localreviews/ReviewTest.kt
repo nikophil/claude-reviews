@@ -413,6 +413,7 @@ class ReviewTest {
             val gutters = xx("//div[@class='EditorGutterComponentImpl']", GutterUiComponent::class.java).list()
                 .filter { it.component.isShowing() }.sortedBy { it.getLocationOnScreen().x }
             assertEquals(2, gutters.size, "the gutters of the diff")
+            assert(!draws("Working tree")) { "no title above the two sides" }
             val (left, right) = gutters
             right.waitOneText("3").click()
             keyboard { typeText("Why 1 and 3?") }
