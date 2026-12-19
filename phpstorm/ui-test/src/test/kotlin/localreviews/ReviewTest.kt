@@ -42,6 +42,7 @@ import com.intellij.ide.starter.models.TestCase
 import com.intellij.ide.starter.project.LocalProjectInfo
 import com.intellij.ide.starter.runner.Starter
 import org.junit.jupiter.api.AfterAll
+import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.MethodOrderer
@@ -83,7 +84,19 @@ class ReviewTest {
         }
     }
 
+    /** An exception of the plugin that the IDE only logs, and shows as an IDE Internal Error, leaves what a step looks at as it expects. */
+    @AfterEach
+    fun `no exception of the plugin in the log`() {
+        val log = ideaLog()
+        // A log rolled to idea.1.log at its size limit starts again from empty.
+        val logged = if (log.length < checked) log else log.substring(checked)
+        checked = log.length
+        assert("at localreviews." !in logged) { "an exception of the plugin during the step:\n" + logged.lines().filter { "at localreviews." in it }.joinToString("\n") }
+    }
+
     companion object {
+        /** How much of the idea.log the steps before have checked. */
+        private var checked = 0
         // Not 7778 nor 7779, the ports of a real server and of Playwright.
         private const val PORT = "7780"
         private const val READONLY = "//div[@class='JBCheckBox' and @text='Answer without changing code']"
@@ -241,8 +254,13 @@ class ReviewTest {
             assert(text()?.let(condition) == true) { "$what; the tab: ${text()}" }
         }
 
-        /** Whether the line above a diff, from the guide, says `text`. */
-        private fun IdeaFrameUI.line(text: String) = xx("//div[@class='EditorNotificationPanel']").list().any { it.draws(text) }
+        /** Whether the banner above a diff, from the guide, says `text`. */
+        private fun IdeaFrameUI.banner(text: String) = xx("//div[@class='ChapterBanner']").list().any { it.draws(text) }
+
+        /** Whether the tab of the guide is the one the editor shows. */
+        private fun guideShown() = driver.withContext(OnDispatcher.EDT) {
+            driver.utility(FileEditorManager::class).getInstance(driver.getOpenProjects().single()).getSelectedFiles().any { it.getName() == "Guide.md" }
+        }
 
         /** Waits for `drawn`, which the poll of the tool window or the opening of a diff reaches, not at once. */
         private fun IdeaFrameUI.awaitDrawn(what: String, drawn: IdeaFrameUI.() -> Boolean) {
@@ -777,6 +795,7 @@ class ReviewTest {
     interface FileEditorManager {
         fun getInstance(project: Project): FileEditorManager
         fun getOpenFiles(): Array<VirtualFile>
+        fun getSelectedFiles(): Array<VirtualFile>
     }
 
     @Remote("com.intellij.openapi.vfs.VirtualFile")
@@ -881,32 +900,68 @@ class ReviewTest {
 
     @Test
     @Order(27)
-    fun `a guide leaves the tree as it is until guided-review shows it, which switches Group By to Guide, its chapters in its order then the files it leaves out under Not in the guide, and the line of the guide names its base`() {
+    fun `a guide leaves the tree as it is until guided-review shows it, which opens the guide and switches Group By to Guide and the Editor view to the Diff view, its summary, its chapters in its order then the files it leaves out under Not in the guide, and the line of the guide names its base`() {
         // Plain text without a guide.
         frame { x("//div[@class='ActionLink' and contains(@text, 'No guide')]").shouldBe(notEnabled) }
         val id = session()["id"].asString
+        // The banner of a chapter is above a diff: the Editor view has none.
+        frame { radioButton("//div[@text='Editor']").click() }
         post("/api/sessions/$id/guide", GUIDE)
         frame {
             val tree = tree("//div[@class='Tree']")
-            x("//div[@class='ActionLink' and contains(@text, 'Guide written on Uncommitted changes')]").shouldBe(enabled)
+            // With its time, not « Moments ago », which would stay as it is.
+            x("//div[@class='ActionLink' and contains(@text, 'Guide written on Uncommitted changes') and contains(@text, ':')]").shouldBe(enabled)
+            assert(radioButton("//div[@text='Editor']").isSelected) { "the Editor view, which a guide nobody asked to show leaves" }
             assert(tree.getAllTexts().none { it.text == "1. The long files" }) { "the tree without the guide, which nobody asked to show" }
+            assert(!guideShown()) { "no tab of the guide, which nobody asked to show" }
             post("/api/sessions/$id/show", GUIDED)
             tree.waitOneText("1. The long files")
-            val rows = listOf("1. The long files", "c.php", "long.php", "2. The echo", "a.php", "Not in the guide", "next.php", "b.php", "z.php")
+            val rows = listOf("0. Résumé", "1. The long files", "c.php", "long.php", "2. The echo", "a.php", "Not in the guide", "next.php", "b.php", "z.php")
             assertEquals(rows, tree.getAllVerticallyOrderedUiText().flatten().map { it.text }.filter { it in rows })
+            awaitDrawn("the guide in its tab") { guideShown() }
+            awaitDrawn("the Diff view, its button checked") { radioButton("//div[@text='Diff']").isSelected }
+            tree.waitOneContainsText("0/2 viewed")
         }
     }
 
     @Test
     @Order(28)
-    fun `the pane under the tree tells the chapter of the selection, or the intent under Not in the guide, and the diff of a file a line with its chapter and its sentence`() {
+    fun `the banner above the diff tells the chapter of the file, unfolded on its first file, and leads to its files, to the next chapter and to the summary`() {
+        val banner = "//div[@class='ChapterBanner']"
+        val body = "Read c.php before long.php."
         frame {
-            tree("//div[@class='Tree']").clickPath("1. The long files", "c.php", fullMatch = false)
-            awaitDrawn("the narration of the chapter") { draws("Read c.php before long.php.") }
-            awaitDrawn("the line above the diff of c.php") { line("Chapter 1 of 2 · The long files — Sixty lines.") }
-            tree("//div[@class='Tree']").clickPath("Not in the guide", "z.php", fullMatch = false)
-            awaitDrawn("the intent of the guide") { draws("Echo 4, and read the long files.") }
-            awaitDrawn("the line above the diff of z.php") { line("Not in the guide") }
+            val tree = tree("//div[@class='Tree']")
+            tree.clickPath("1. The long files", "c.php", fullMatch = false)
+            awaitDrawn("the chapter, unfolded on its first file") { banner("Chapter 1 of 2 · The long files") && banner(body) && banner("c.php — Sixty lines.") }
+            // Driver reads the link in two runs, "long." and "php"; the body of the chapter has no run of "long." alone.
+            x(banner).waitOneText("long.").click()
+            awaitDrawn("the chapter, folded on its second file") { shown("// changed") != null && banner("Chapter 1 of 2 · The long files") && !banner(body) }
+            repeat(50) { if (selected() != "long.php") Thread.sleep(200) }
+            assertEquals("long.php", selected(), "the file of the banner selected in the tree")
+            // Its middle, past its text, then its text, then its middle again.
+            val title = x("$banner//div[@class='ActionLink' and contains(@text, 'The long files')]")
+            title.click()
+            awaitDrawn("the chapter unfolded by a click on its line") { banner(body) }
+            title.getAllTexts().first().click()
+            awaitDrawn("the chapter folded by a click on its title") { !banner(body) }
+            title.click()
+            awaitDrawn("the chapter unfolded again") { banner(body) }
+            x("$banner//div[@class='ActionLink' and contains(@text, 'Chapter 2')]").click()
+            awaitDrawn("the next chapter, on its first file") { banner("Chapter 2 of 2 · The echo") && banner("a.php echoes 4.") }
+            x("$banner//div[@class='ActionLink' and @text='Résumé']").click()
+            awaitDrawn("the guide, from the banner") { guideShown() }
+            tree.clickPath("1. The long files", fullMatch = false)
+            awaitDrawn("the first file of the chapter selected") { !guideShown() && banner(body) }
+            tree.clickPath("0. Résumé", fullMatch = false)
+            awaitDrawn("the guide, from the tree") { guideShown() }
+            tree.clickPath("Not in the guide", "z.php", fullMatch = false)
+            awaitDrawn("the banner above the diff of z.php") { banner("Not in the guide") }
+            assert(!draws("Echo 4, and read the long files.")) { "no pane under the tree in the Diff view" }
+            // In the Editor view, without a banner, the pane under the tree tells the chapter.
+            radioButton("//div[@text='Editor']").click()
+            tree.clickPath("1. The long files", "c.php", fullMatch = false)
+            awaitDrawn("the narration of the chapter under the tree") { xx("//div[@class='JBHtmlPane']").list().any { it.component.isShowing() && it.draws(body) } }
+            radioButton("//div[@text='Diff']").click()
         }
     }
 

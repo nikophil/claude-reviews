@@ -6,18 +6,28 @@ import com.google.gson.JsonObject;
 
 import javax.swing.tree.DefaultMutableTreeNode;
 import javax.swing.tree.TreeNode;
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.function.Predicate;
 
 /** The guide of a session, as the tool window and the diff show it. */
 final class Guide {
     private Guide() {}
 
-    /** A Chapter node of the tree, `number` from 1; « Not in the guide » is number 0, without a body: it shows the intent. */
+    /** A Chapter node of the tree, `number` from 1; the summary is number 0 and « Not in the guide » -1, without a body: they show the intent. */
     record Chapter(int number, String title, String body) {}
 
     static final String LEFT_OUT = "Not in the guide";
+
+    /** The first row of the tree, and a link of the banner: they open the whole guide, its intent and its diagram first. The one label in French, by choice. */
+    static final Chapter SUMMARY = new Chapter(0, "Résumé", null);
+
+    /** The scheme of the links of `narration`, followed by the index of the file in `files`. */
+    static final String LINK = "localreviews:";
 
     /** The guide of `session`, null without one. */
     static JsonObject of(JsonObject session) {
@@ -25,7 +35,7 @@ final class Guide {
     }
 
     /**
-     * Moves the file nodes under `root` under the Chapter nodes of `guide`, in its order, each file in the order of its chapter,
+     * Moves the file nodes under `root` under the Chapter nodes of `guide`, after its summary, in its order, each file in the order of its chapter,
      * then under « Not in the guide » those no chapter places, in the order they had; a chapter without a file stays out, as « Not in the guide » when empty.
      * A file out of the diff, which only its threads show, goes under « Not in the guide »: a chapter keeps only the files of the diff.
      */
@@ -35,6 +45,7 @@ final class Guide {
             files.put(((JsonObject) ((DefaultMutableTreeNode) file).getUserObject()).get("path").getAsString(), (DefaultMutableTreeNode) file);
         }
         root.removeAllChildren();
+        root.add(new DefaultMutableTreeNode(SUMMARY));
         JsonArray chapters = guide.getAsJsonArray("chapters");
         for (int i = 0; i < chapters.size(); i++) {
             JsonObject chapter = chapters.get(i).getAsJsonObject();
@@ -47,7 +58,7 @@ final class Guide {
             if (node.getChildCount() > 0) root.add(node);
         }
         if (files.isEmpty()) return;
-        DefaultMutableTreeNode left = new DefaultMutableTreeNode(new Chapter(0, LEFT_OUT, null));
+        DefaultMutableTreeNode left = new DefaultMutableTreeNode(new Chapter(-1, LEFT_OUT, null));
         files.values().forEach(left::add);
         root.add(left);
     }
@@ -71,14 +82,19 @@ final class Guide {
             for (JsonElement element : chapter.getAsJsonArray("files")) {
                 JsonObject file = element.getAsJsonObject();
                 String path = file.get("path").getAsString();
-                String span = "`".repeat(ticks(path) + 1);
-                String pad = span.length() > 1 ? " " : "";
-                text.append("- ").append(span).append(pad).append(path).append(pad).append(span);
+                text.append("- ").append(code(path));
                 if (file.get("summary") instanceof JsonElement summary && summary.isJsonPrimitive()) text.append(" — ").append(prose(summary.getAsString()));
                 text.append('\n');
             }
         }
         return text.toString();
+    }
+
+    /** `text` in a code span, between more backticks than any run in it. */
+    private static String code(String text) {
+        String span = "`".repeat(ticks(text) + 1);
+        String pad = span.length() > 1 ? " " : "";
+        return span + pad + text + pad + span;
     }
 
     /** The longest run of backticks in `text`. */
@@ -96,19 +112,71 @@ final class Guide {
         return ThreadView.escapeHtml(markdown).replace("![", "[");
     }
 
-    /** The line above the diff of `path`: « Chapter 2 of 4 · Storage — Stores the guide. », « Not in the guide »; null without a guide. */
-    static String line(JsonObject guide, String path) {
-        if (guide == null) return null;
+    /** The index of the chapter that places `path`, -1 without one. */
+    static int chapter(JsonObject guide, String path) {
         JsonArray chapters = guide.getAsJsonArray("chapters");
         for (int i = 0; i < chapters.size(); i++) {
-            JsonObject chapter = chapters.get(i).getAsJsonObject();
-            for (JsonElement element : chapter.getAsJsonArray("files")) {
-                JsonObject file = element.getAsJsonObject();
-                if (!file.get("path").getAsString().equals(path)) continue;
-                String line = "Chapter " + (i + 1) + " of " + chapters.size() + " · " + chapter.get("title").getAsString();
-                return file.get("summary") instanceof JsonElement summary && summary.isJsonPrimitive() ? line + " — " + summary.getAsString() : line;
+            for (JsonElement file : chapters.get(i).getAsJsonObject().getAsJsonArray("files")) {
+                if (file.getAsJsonObject().get("path").getAsString().equals(path)) return i;
             }
         }
-        return LEFT_OUT;
+        return -1;
+    }
+
+    /** The files of the chapter `chapter`, in its order, those of `diff` only. */
+    static List<String> files(JsonObject guide, int chapter, Collection<String> diff) {
+        List<String> files = new ArrayList<>();
+        for (JsonElement file : guide.getAsJsonArray("chapters").get(chapter).getAsJsonObject().getAsJsonArray("files")) {
+            String path = file.getAsJsonObject().get("path").getAsString();
+            if (diff.contains(path)) files.add(path);
+        }
+        return files;
+    }
+
+    /** The chapter after `chapter`, or before it when `step` is -1, that has a file of `diff`; -1 without one. */
+    static int next(JsonObject guide, int chapter, int step, Collection<String> diff) {
+        for (int i = chapter + step; i >= 0 && i < guide.getAsJsonArray("chapters").size(); i += step) {
+            if (!files(guide, i, diff).isEmpty()) return i;
+        }
+        return -1;
+    }
+
+    /** « Chapter 2 of 4 · Storage ». */
+    static String heading(JsonObject guide, int chapter) {
+        JsonArray chapters = guide.getAsJsonArray("chapters");
+        return "Chapter " + (chapter + 1) + " of " + chapters.size() + " · " + chapters.get(chapter).getAsJsonObject().get("title").getAsString();
+    }
+
+    /** The banner above the diff of `path`, folded: « Chapter 2 of 4 · Storage — Stores the guide. », « Not in the guide ». */
+    static String line(JsonObject guide, String path) {
+        int chapter = chapter(guide, path);
+        if (chapter < 0) return LEFT_OUT;
+        String summary = summary(guide, chapter, path);
+        return heading(guide, chapter) + (summary == null ? "" : " — " + summary);
+    }
+
+    /** The banner above the diff of `path`, unfolded: the body of its chapter, then the files of the chapter in `diff`, each a link but `path`, checked when `viewed`. */
+    static String narration(JsonObject guide, String path, Collection<String> diff, Predicate<String> viewed) {
+        int chapter = chapter(guide, path);
+        StringBuilder text = new StringBuilder(guide.getAsJsonArray("chapters").get(chapter).getAsJsonObject().get("body").getAsString()).append("\n\n");
+        List<String> files = files(guide, chapter, diff);
+        for (int i = 0; i < files.size(); i++) {
+            String file = files.get(i);
+            String name = code(file.substring(file.lastIndexOf('/') + 1));
+            text.append(viewed.test(file) ? "- ☑ " : "- ☐ ").append(file.equals(path) ? "**" + name + "**" : "[" + name + "](" + LINK + i + ")");
+            String summary = summary(guide, chapter, file);
+            if (summary != null) text.append(" — ").append(summary);
+            text.append('\n');
+        }
+        return text.toString();
+    }
+
+    /** The sentence of `path` in the chapter `chapter`, null without one. */
+    private static String summary(JsonObject guide, int chapter, String path) {
+        for (JsonElement element : guide.getAsJsonArray("chapters").get(chapter).getAsJsonObject().getAsJsonArray("files")) {
+            JsonObject file = element.getAsJsonObject();
+            if (file.get("path").getAsString().equals(path)) return file.get("summary") instanceof JsonElement summary && summary.isJsonPrimitive() ? summary.getAsString() : null;
+        }
+        return null;
     }
 }

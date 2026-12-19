@@ -44,9 +44,9 @@ async function api(method: string, path: string, body?: unknown): Promise<any> {
  * `choice`, the answer to its question, none for a dismissed one; `down`, whether the server fails from the start;
  * `env`, variables the mod reads instead of this process's (SSH_* left out unless given); `uid` and `procNet`, what `id -u` and `cat /proc/net/tcp…` print, empty by default
  * (an unknown owner, trusted); `endpointText`, the endpoint file written instead of the one naming `serverPort`; `sleep`, what $.clock.sleep waits for, nothing by default;
- * `launched`, what the launch of a server does instead of starting one, nothing by default.
+ * `launched`, what the launch of a server does instead of starting one, nothing by default; `dated`, whether the mod can read the date of its own server code, not by default.
  */
-async function mod(cwd: string, { serverPort = port as number | string, launcher = '', code = '', choice = undefined as string | undefined, down = false, env = {} as Record<string, string>, uid = '', procNet = '', endpointText = undefined as string | undefined, sleep = async () => {}, launched = () => {} } = {}) {
+async function mod(cwd: string, { serverPort = port as number | string, launcher = '', code = '', choice = undefined as string | undefined, down = false, env = {} as Record<string, string>, uid = '', procNet = '', endpointText = undefined as string | undefined, sleep = async () => {}, launched = () => {}, dated = false } = {}) {
     let proc = procNet;
     const hooks: { event: string; matcher: Record<string, string>; hook: Function }[] = [];
     const on = (event: string, matcher: any, hook?: Function) => {
@@ -85,7 +85,7 @@ async function mod(cwd: string, { serverPort = port as number | string, launcher
                 if (argv[3] === 'phpstorm-launcher') return { exitCode: 0, stdout: launcher && `${launcher}\n`, stderr: '' };
                 if (argv[3] === 'vscode-launcher') return { exitCode: 0, stdout: code && `${code}\n`, stderr: '' };
                 if (argv.at(-2) === `${ROOT}/server/main.ts`) launched();
-                if (argv[0] !== 'git') return { exitCode: 0, stdout: '', stderr: '' };
+                if (argv[0] !== 'git' && !(dated && argv[0] === 'node')) return { exitCode: 0, stdout: '', stderr: '' };
                 const git = spawnSync(argv[0], argv.slice(1), { cwd: init?.cwd ?? cwd, encoding: 'utf8' });
                 return { exitCode: git.status, stdout: git.stdout, stderr: git.stderr };
             },
@@ -600,6 +600,46 @@ test('a server of the same version is used as it is', async () => {
     await new Promise(resolve => setTimeout(resolve, 100));
 
     assert.deepEqual(launches(claude), []);
+});
+
+for (const [name, stale] of [['older code', { codeDate: 1 }], ['code without a date', {}]] as const) {
+    test(`a server of the same version but with ${name} is shut down, then started again from the mod's root`, async () => {
+        const { version } = JSON.parse(await readFile(join(ROOT, '.claude-plugin/plugin.json'), 'utf8'));
+        const other = await impostor((path, res) => res.end(path === '/api/health' ? JSON.stringify({ app: 'claude-reviews', version, ...stale }) : '{}'));
+
+        const claude = await mod(repo({ 'a.txt': 'a\n' }), { serverPort: other.port, dated: true });
+        await until(() => launches(claude).length);
+
+        assert.deepEqual(other.paths.slice(0, 2), ['GET /api/health', 'POST /api/shutdown']);
+        assert.deepEqual(launches(claude), [LAUNCH]);
+    });
+}
+
+test('a server of the same version with the same code, or newer code, is used as it is', async () => {
+    const { version } = JSON.parse(await readFile(join(ROOT, '.claude-plugin/plugin.json'), 'utf8'));
+    const { codeDate } = await api('GET', '/api/health');
+    for (const date of [codeDate, codeDate + 1]) {
+        const other = await impostor((_, res) => res.end(JSON.stringify({ app: 'claude-reviews', version, codeDate: date })));
+
+        const claude = await mod(repo({ 'a.txt': 'a\n' }), { serverPort: other.port, dated: true });
+        await until(() => claude.seen.run.some(argv => argv[0] === 'node'));
+        await claude.settle();
+
+        assert.ok(!other.paths.includes('POST /api/shutdown'));
+        assert.deepEqual(launches(claude), []);
+    }
+});
+
+test('a server of an older version with newer code is still replaced, and one of a newer version with older code kept', async () => {
+    for (const [version, replaced] of [['0.0.9', true], ['99.0.0', false]] as const) {
+        const other = await impostor((path, res) => res.end(path === '/api/health' ? JSON.stringify({ app: 'claude-reviews', version, codeDate: replaced ? Number.MAX_SAFE_INTEGER : 1 }) : '{}'));
+
+        const claude = await mod(repo({ 'a.txt': 'a\n' }), { serverPort: other.port, dated: true });
+        await until(() => other.paths.length);
+        await (replaced ? until(() => launches(claude).length) : new Promise(resolve => setTimeout(resolve, 100)));
+
+        assert.equal(other.paths.includes('POST /api/shutdown'), replaced);
+    }
 });
 
 test('a server of a newer version is used as it is, so that two mods never shut each other\'s server down', async () => {
@@ -1136,6 +1176,26 @@ test('/review-local compares an answer typed under Other without case', async ()
     const command = await claude.fire('command.run', { command: 'review-local', args: '' });
 
     assert.match(command.text, /opened in PhpStorm/);
+});
+
+test('the launcher gets the X cookie of the desktop session running now, unless its display is another one', async () => {
+    const { dir } = await session([]);
+    const claude = await mod(dir, { launcher: '/opt/bin/phpstorm' });
+    await claude.fire('command.run', { command: 'review-local', args: 'phpstorm' });
+    const script = claude.seen.run.find(argv => argv.includes('/opt/bin/phpstorm'))![2];
+    const bin = mkdtempSync(join(tmpdir(), 'cr-x-'));
+    writeFileSync(join(bin, 'systemctl'), '#!/bin/sh\nprintf "DISPLAY=:0\\nXAUTHORITY=/run/new\\n"\n', { mode: 0o755 });
+    // `wait` for the launcher, which the script leaves in the background, its output dropped.
+    const cookie = (display: string) => {
+        const out = join(bin, 'out');
+        const ran = spawnSync('/bin/sh', ['-c', `${script}\nwait`, 'claude-reviews', '/bin/sh', '-c', 'printf %s "$XAUTHORITY" > "$1"', 'sh', out], { env: { PATH: `${bin}:${process.env.PATH}`, DISPLAY: display, XAUTHORITY: '/run/old' } });
+        assert.equal(ran.status, 0);
+        return readFileSync(out, 'utf8');
+    };
+    assert.equal(cookie(':0'), '/run/new', 'Claude runs in a terminal older than the desktop session');
+    assert.equal(cookie('localhost:10.0'), '/run/old', 'an X display forwarded by SSH');
+    writeFileSync(join(bin, 'systemctl'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    assert.equal(cookie(':0'), '/run/old', 'no user manager of systemd');
 });
 
 test('/review-local looks the launcher up and runs it from the plugin\'s root, by nohup and immune to SIGHUP, so that PhpStorm outlives the Claude session', async () => {

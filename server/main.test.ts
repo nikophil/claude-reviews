@@ -149,13 +149,14 @@ test('the server listens on 127.0.0.1 only', async () => {
     }
 });
 
-test('GET /api/health names the app and the version of the plugin', async () => {
+test('GET /api/health names the app, the version of the plugin and the date of the code of the server', async () => {
     const { version } = JSON.parse(readFileSync(new URL('../.claude-plugin/plugin.json', import.meta.url), 'utf8'));
 
     const res = await fetch(`http://127.0.0.1:${port}/api/health`);
 
     assert.equal(res.status, 200);
-    assert.deepEqual(await res.json(), { app: 'claude-reviews', version });
+    const codeDate = Math.max(...readdirSync(import.meta.dirname).map(name => statSync(join(import.meta.dirname, name)).mtimeMs));
+    assert.deepEqual(await res.json(), { app: 'claude-reviews', version, codeDate });
 });
 
 test('POST /api/shutdown is guarded like any write and by the token, then stops the server', async () => {

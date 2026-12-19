@@ -223,9 +223,14 @@ async function storm($: EngineInterface): Promise<void> {
     if (error) $.ui.log(`claude-reviews: ${error}`);
 }
 
-/** Runs `argv` detached, its output dropped; it outlives this Claude session, as the server does. */
+/**
+ * Runs `argv` detached, its output dropped; it outlives this Claude session, as the server does.
+ * A terminal that outlives the desktop session (tmux, Orca) keeps its old X cookie, with which the browser built into PhpStorm dies:
+ * XAUTHORITY comes from the user manager of systemd, when it is on the same DISPLAY, which an X display forwarded by SSH is not.
+ */
 async function detach($: EngineInterface, argv: string[]): Promise<void> {
-    await $.process.run(['/bin/sh', '-c', `trap '' HUP; nohup "$@" >/dev/null 2>&1 </dev/null &`, 'claude-reviews', ...argv], { cwd: $.plugin.root });
+    const cookie = `now=$(systemctl --user show-environment 2>/dev/null); if printf '%s\\n' "$now" | grep -qxF "DISPLAY=$DISPLAY"; then x=$(printf '%s\\n' "$now" | sed -n 's/^XAUTHORITY=//p'); [ -z "$x" ] || export XAUTHORITY="$x"; fi`;
+    await $.process.run(['/bin/sh', '-c', `${cookie}; trap '' HUP; nohup "$@" >/dev/null 2>&1 </dev/null &`, 'claude-reviews', ...argv], { cwd: $.plugin.root });
 }
 
 /** Whether another account listens on `port`, as /proc/net/tcp tells every account; false without /proc (macOS) or uid, a machine of one account. */
@@ -374,6 +379,12 @@ function older(a: unknown, b: string): boolean {
     return i !== -1 && !(x[i] > y[i]);
 }
 
+/** The date of the server code beside the mod, read as the server reads its own at its start; 0 when it cannot be read, which no server is older than. */
+async function codeDate($: EngineInterface): Promise<number> {
+    const newest = `Math.max(...fs.readdirSync('server').map(name => fs.statSync('server/' + name).mtimeMs))`;
+    return Number((await $.process.run(['node', '-p', newest], { cwd: $.plugin.root })).stdout) || 0;
+}
+
 /** The data directory of this account, where the server writes the endpoint file. */
 async function dataDir($: EngineInterface): Promise<string> {
     return `${await $.env.get('XDG_DATA_HOME') || `${await $.env.get('HOME')}/.local/share`}/claude-reviews`;
@@ -395,8 +406,9 @@ function adopt(ep: { port: number; token: string }): void {
 }
 
 /**
- * Starts this account's server when its endpoint names no server, or an older one; a newer one is used as it is,
- * or two Claude sessions of different versions would stop each other's server. The server picks its own port and token.
+ * Starts this account's server when its endpoint names no server, an older one, or one of the same version with older code, as in development;
+ * a newer one is used as it is, or two Claude sessions would stop each other's server. The server picks its own port and token.
+ * ponytail: the date is that of the files, so a fresh checkout of an old commit counts as newer code; compare commits if it bites.
  */
 async function serve($: EngineInterface, ep: { port: number; token: string } | null): Promise<void> {
     if (ep) {
@@ -410,7 +422,8 @@ async function serve($: EngineInterface, ep: { port: number; token: string } | n
             try { app = JSON.parse(health.text); } catch {}
             if (app?.app !== 'claude-reviews') throw new Error(`${server} answers, but is not claude-reviews; no server started`);
             const { version } = JSON.parse(await $.fs.read(`${$.plugin.root}/.claude-plugin/plugin.json`));
-            if (!older(app.version, version)) return;
+            // A server from before 0.14.0 gives no date: its code is older.
+            if (!older(app.version, version) && !(app.version === version && (app.codeDate ?? 0) < await codeDate($))) return;
             const stopped = await within($, 2000, $.http.fetch(`${server}/api/shutdown`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${bearer}` }, body: '{}' }));
             if (stopped.status !== 200) throw new Error(`${server} did not stop its version ${app.version}: ${stopped.status}`);
         }

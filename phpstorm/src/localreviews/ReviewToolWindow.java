@@ -119,8 +119,10 @@ public final class ReviewToolWindow implements ToolWindowFactory, DumbAware {
                 if (Instant.parse(shown[0]).isAfter(opened.minusSeconds(120))) {
                     // Before the panel reads the same state, its listener being added later.
                     // A server before 0.13.0, left running by an older Claude session, sends no showGuide: a plain request.
-                    service.showGuide(state.session().get("showGuide") instanceof JsonPrimitive guide && guide.getAsBoolean());
+                    boolean guided = state.session().get("showGuide") instanceof JsonPrimitive guide && guide.getAsBoolean();
+                    service.showGuide(guided);
                     show(toolWindow, state.root());
+                    if (guided) openGuide(toolWindow.getProject(), false);
                 }
             }
         }, toolWindow.getDisposable());
@@ -234,6 +236,18 @@ public final class ReviewToolWindow implements ToolWindowFactory, DumbAware {
         return panel == null ? null : panel.viewedNext(path, true);
     }
 
+    /** Selects `path` in the tree, whose diff the caller opens. */
+    static void select(Project project, String path) {
+        Panel panel = panel(project);
+        if (panel != null) panel.select(path);
+    }
+
+    /** Opens the Guide tab on the guide of the session, if any. */
+    static void openGuide(Project project, boolean focus) {
+        Panel panel = panel(project);
+        if (panel != null) panel.openGuide(focus);
+    }
+
     /** « Previous Thread »: as Next Thread, backward. */
     public static final class PreviousThread extends NextThread {
         public PreviousThread() {
@@ -329,12 +343,12 @@ public final class ReviewToolWindow implements ToolWindowFactory, DumbAware {
         private final JPanel notice = new JPanel(new BorderLayout());
         private final JBLabel blocked = new JBLabel("<html>" + BLOCKED + "</html>", AllIcons.General.Warning, SwingConstants.LEFT);
         /** The state of the guide, under the counters, a link to the Guide tab when there is one, and the warning that the code changed since it was written. */
-        private final ActionLink guideLine = new ActionLink("", (ActionListener) e -> openGuide());
+        private final ActionLink guideLine = new ActionLink("", (ActionListener) e -> openGuide(true));
         private final JBLabel stale = new JBLabel("The code changed since this guide was written", AllIcons.General.Warning, SwingConstants.LEFT);
         private final Tree tree = new Tree(new DefaultTreeModel(new DefaultMutableTreeNode()));
         // Made once: a new one at each change of the state would scroll back to the top, and take the focus from the tree.
         private final JBScrollPane scroll = new JBScrollPane(tree);
-        /** Under the tree in Group By › Guide: the narration of the chapter of the selection, else the intent of the guide. */
+        /** Under the tree in Group By › Guide, in the Editor view: the narration of the chapter of the selection, else the intent of the guide; the diff has its banner. */
         private final JBHtmlPane narration = new JBHtmlPane();
         private final JBScrollPane narrationScroll = new JBScrollPane(narration);
         private final OnePixelSplitter split = new OnePixelSplitter(true, "localreviews.narration", 0.7f);
@@ -441,14 +455,14 @@ public final class ReviewToolWindow implements ToolWindowFactory, DumbAware {
 
             tree.setRootVisible(false);
             tree.setCellRenderer(new Renderer());
-            // A double click opens a file or a thread, and only folds a directory or a chapter.
+            // A double click opens a file, a thread or the summary of the guide, and only folds a directory or a chapter.
             tree.setToggleClickCount(0);
             new DoubleClickListener() {
                 @Override
                 protected boolean onDoubleClick(MouseEvent event) {
                     TreePath path = tree.getPathForLocation(event.getX(), event.getY());
                     Object node = path == null ? null : ((DefaultMutableTreeNode) path.getLastPathComponent()).getUserObject();
-                    if (node instanceof Dir || node instanceof Guide.Chapter) {
+                    if (node instanceof Dir || node instanceof Guide.Chapter chapter && chapter.number() != 0) {
                         if (tree.isExpanded(path)) tree.collapsePath(path);
                         else tree.expandPath(path);
                     } else if (checkbox(event) == null) {
@@ -632,6 +646,8 @@ public final class ReviewToolWindow implements ToolWindowFactory, DumbAware {
                 add(header, BorderLayout.NORTH);
                 add(split, BorderLayout.CENTER);
             }
+            // /guided-review switches to the Diff view.
+            (service.diffView() ? diffView : editorView).setSelected(true);
             showGuide();
 
             int[] counts = Placement.counts(changed.session(), null);
@@ -662,7 +678,7 @@ public final class ReviewToolWindow implements ToolWindowFactory, DumbAware {
                 selectBase();
             }
 
-            Object shown = Arrays.asList(changed.files(), changed.session().get("threads"), Guide.of(changed.session()), service.groupBy());
+            Object shown = Arrays.asList(changed.files(), changed.session().get("threads"), Guide.of(changed.session()), service.groupBy(), service.diffView());
             if (all || !shown.equals(shownKey)) {
                 shownKey = shown;
                 rebuild();
@@ -735,9 +751,9 @@ public final class ReviewToolWindow implements ToolWindowFactory, DumbAware {
             return by == ReviewService.GroupBy.GUIDE && Guide.of(state.session()) == null ? service.beforeGuide() : by;
         }
 
-        /** Under the tree, in Group By › Guide only: the chapter of the selection, its title in bold and its body, else the intent of the guide. */
+        /** Under the tree, in Group By › Guide of the Editor view only: the chapter of the selection, its title in bold and its body, else the intent of the guide. */
         private void narrate() {
-            boolean guided = state.session() != null && grouping() == ReviewService.GroupBy.GUIDE;
+            boolean guided = state.session() != null && grouping() == ReviewService.GroupBy.GUIDE && !service.diffView();
             if (split.getSecondComponent() != (guided ? narrationScroll : null)) split.setSecondComponent(guided ? narrationScroll : null);
             if (!guided) return;
             Guide.Chapter chapter = null;
@@ -752,7 +768,7 @@ public final class ReviewToolWindow implements ToolWindowFactory, DumbAware {
             narration.setCaretPosition(0);
         }
 
-        /** « Guide written on main (default branch) (3f2a9c1) · Today 10:05 », named as the selector names its base, and whether the code changed since. */
+        /** « Guide written on main (default branch) (3f2a9c1) · 19/12/2026 10:05 », named as the selector names its base, and whether the code changed since. */
         private void showGuide() {
             JsonObject guide = Guide.of(state.session());
             stale.setVisible(guide != null && !guide.getAsJsonObject("on").get("tree").getAsString().equals(state.tree()));
@@ -767,14 +783,17 @@ public final class ReviewToolWindow implements ToolWindowFactory, DumbAware {
             for (int i = 0; i < bases.getItemCount(); i++) {
                 if (bases.getItemAt(i).get("ref").getAsString().equals(name)) name = bases.getItemAt(i).get("name").getAsString();
             }
+            // An absolute date: nothing redraws « 9 minutes ago » while the state stays the same.
             guideLine.setText("Guide written on " + name + " (" + on.get("base").getAsString().substring(0, 7) + ") · "
-                + DateFormatUtil.formatPrettyDateTime(Instant.parse(guide.get("writtenAt").getAsString()).toEpochMilli()));
+                + DateFormatUtil.formatDateTime(Instant.parse(guide.get("writtenAt").getAsString()).toEpochMilli()));
             GuideTab.update(project, Guide.markdown(guide, guideLine.getText()));
         }
 
-        private void openGuide() {
+        void openGuide(boolean focus) {
+            // The tree of a tool window just made is still empty.
+            if (state != service.state()) show(service.state(), false);
             JsonObject guide = Guide.of(state.session());
-            if (guide != null) GuideTab.open(project, Guide.markdown(guide, guideLine.getText()));
+            if (guide != null) GuideTab.open(project, Guide.markdown(guide, guideLine.getText()), focus);
         }
 
         /** What a node of a directory or a file stays across rebuilds: its path; a chapter, its number, title and narration. */
@@ -913,6 +932,20 @@ public final class ReviewToolWindow implements ToolWindowFactory, DumbAware {
             return null;
         }
 
+        /** Selects the file `path`, without opening it. */
+        void select(String path) {
+            for (Enumeration<TreeNode> all = ((DefaultMutableTreeNode) tree.getModel().getRoot()).preorderEnumeration(); all.hasMoreElements(); ) {
+                DefaultMutableTreeNode node = (DefaultMutableTreeNode) all.nextElement();
+                if (!(node.getUserObject() instanceof JsonObject file) || !file.get("path").getAsString().equals(path)) continue;
+                TreePath selection = new TreePath(node.getPath());
+                rebuilding = true;
+                tree.setSelectionPath(selection);
+                rebuilding = false;
+                tree.scrollPathToVisible(selection);
+                return;
+            }
+        }
+
         /** A file of the diff: a file that only threads name has nothing to view. */
         private static boolean checkable(JsonObject file) {
             return !file.get("status").getAsString().equals("unchanged");
@@ -939,6 +972,7 @@ public final class ReviewToolWindow implements ToolWindowFactory, DumbAware {
 
         /**
          * Opens the selected file in the editor at its first thread, else at its first added line; a deleted file, or `diff`, in the diff.
+         * The summary of the guide opens the Guide tab, and a chapter, when `diff`, its first file that has a diff.
          * A thread opens where its code is: the editor for the new code, the diff for the old one, its own window when Outdated, or Resolved and `read`, and `focus`.
          * The focus goes there when `focus`, else stays in the tree.
          */
@@ -946,6 +980,15 @@ public final class ReviewToolWindow implements ToolWindowFactory, DumbAware {
             DefaultMutableTreeNode node = (DefaultMutableTreeNode) tree.getLastSelectedPathComponent();
             if (node != null && node.getUserObject() instanceof ThreadNode shown) {
                 openThread(shown.thread(), diff, focus, read);
+                return;
+            }
+            if (node != null && node.getUserObject() instanceof Guide.Chapter chapter) {
+                if (chapter.number() == 0) openGuide(focus);
+                for (TreeNode child : Collections.list(node.children())) {
+                    if (!diff || chapter.number() < 0 || !(((DefaultMutableTreeNode) child).getUserObject() instanceof JsonObject file) || file.get("binary").getAsBoolean()) continue;
+                    ReviewDiffAction.open(project, file.get("path").getAsString(), Side.RIGHT, -1, focus);
+                    return;
+                }
                 return;
             }
             if (node == null || !(node.getUserObject() instanceof JsonObject file)) return;
@@ -1052,8 +1095,8 @@ public final class ReviewToolWindow implements ToolWindowFactory, DumbAware {
                     if (ReviewService.viewed(state.session(), file.get("path").getAsString())) viewed++;
                 }
                 boolean counted = service.diffView() && files > 0;
-                setIcon(AllIcons.Nodes.Folder);
-                append(chapter.number() > 0 ? chapter.number() + ". " + chapter.title() : chapter.title(),
+                setIcon(chapter.number() == 0 ? AllIcons.Toolwindows.Documentation : AllIcons.Nodes.Folder);
+                append(chapter.number() >= 0 ? chapter.number() + ". " + chapter.title() : chapter.title(),
                     counted && viewed == files ? SimpleTextAttributes.GRAYED_BOLD_ATTRIBUTES : SimpleTextAttributes.REGULAR_BOLD_ATTRIBUTES);
                 if (counted) append("  " + viewed + "/" + files + " viewed", SimpleTextAttributes.GRAYED_ATTRIBUTES);
             }

@@ -57,7 +57,7 @@ Read `BRIEF.md`, `GLOSSARY.md` and `docs/adr/` before changing the code, and nam
 - `ui/logo.svg`: the logo, favicon of the page, image at the top of `README.md`, and icon of the PhpStorm plugin, which `phpstorm/build.sh` copies to `META-INF/pluginIcon.svg`.
 - `e2e/`: Playwright tests.
 - `.claude-plugin/`: the `local-reviews` plugin (the `claude-` prefix is reserved for Anthropic) and the marketplace of this repository; the version of the plugin is the one of the server, of the PhpStorm plugin and of the VS Code extension.
-  Any change to `server/` or `ui/` bumps it, and its merge releases it: the mod keeps an already running server of the same version.
+  Any change to `server/` or `ui/` bumps it, and its merge releases it: the mod keeps an already running server of the same version, unless its code is older, which only happens in development.
 - `hooks/register.ts`: the mod, which registers the tools and `/review-local`, starts the server, polls the session every 2 s and wakes Claude; `$` is only passed there to functions declared at the top of the file.
 - `hooks/watch.ts`: the decisions of the mod (wake, relaunch, stay silent, resume after a `{ drop }`), and the sockets listening on a port read from `/proc/net/tcp`, as pure functions.
 - `phpstorm/`: the PhpStorm plugin, in Java and Swing: the "Claude Reviews" tool window (base, Send, Approve, changed files and their threads), the threads in the editor and in the diff of the IDE;
@@ -72,10 +72,13 @@ Read `BRIEF.md`, `GLOSSARY.md` and `docs/adr/` before changing the code, and nam
   resolves or reopens a thread from its context menu in the tree, opens an Outdated thread, or a Resolved one, in a window of its own, scrolled when long,
   groups its files under their directories, or lists them flat each followed by its directory (Group By › None or Directory, as in the Commit tool window),
   or under the chapters of the Guide (Group By › Guide), in its order, then "Not in the guide", where a file out of the diff that only its threads show goes too, and a chapter without a file of the diff is left out: a chapter counts "2/3 viewed" in the Diff view, and Mark Chapter Viewed, in its context menu, marks its files Viewed;
-  a request to show the review from `/guided-review` switches Group By to Guide, one from `/review-local` gives back the Group By chosen before that switch, and a guide written meanwhile leaves Group By as it is;
+  a request to show the review from `/guided-review` switches Group By to Guide and "Open files in" to Diff, which alone has the banner of the chapters, and opens the Guide tab, one from `/review-local` gives back the Group By chosen before that switch, "Open files in" left as it is, and a guide written meanwhile leaves Group By as it is;
   a session without a guide shows the Group By chosen before the switch, which the menu checks;
-  in Group By › Guide, a pane under the tree shows the narration of the chapter of the selection, else the intent of the guide;
-  the diff of a file shows its chapter and the sentence of the file in a line above it, whatever Group By, and a rewritten guide replaces the tab of the diff at the next opening of a file;
+  in Group By › Guide, the tree starts with "0. Résumé", which opens the Guide tab, and in the Diff view a click on a chapter opens its first file;
+  the diff of a file shows above it, whatever Group By, the banner of its chapter (`ChapterBanner`): its narration, its files as links, marked when Viewed, then links to the previous and the next chapter and to the Guide tab;
+  the banner is unfolded on the first file of the chapter and one line on the others, with the sentence of the file, until a click on its title chooses for the whole chapter;
+  in the Editor view, which has no banner, a pane under the tree shows the narration of the chapter of the selection, else the intent of the guide;
+  a rewritten guide replaces the tab of the diff at the next opening of a file;
   under the counters, a line says on which base and when the guide was written, or that there is none, and warns when the displayed tree differs from the one of the guide;
   a click on that line opens the whole guide in a read-only editor tab, `Guide.md`, on the Markdown preview alone, whose text a new guide replaces and which an Approve, a closed review or a session without a guide closes;
   and offers Suggest Change, Comment on File and Copy Threads as Markdown, in the same format as the web UI;
@@ -117,7 +120,7 @@ The server serves the UI and a JSON API, for the UI and the mod.
 
 | Route | Role |
 | --- | --- |
-| `GET /api/health` | `{ app: "claude-reviews", version }`, the version of `.claude-plugin/plugin.json`; the only route without a token, for the liveness check. |
+| `GET /api/health` | `{ app: "claude-reviews", version, codeDate }`, the version of `.claude-plugin/plugin.json`, and the last change of a file of `server/` (`mtimeMs`) when the server started; the only route without a token, for the liveness check. |
 | `GET /api/me` | `{ login, name }`, for the avatars of my messages: my login on github.com (`gh api --hostname github.com user --jq .login`) and `git config --global --includes user.name`, each `null` on failure or beyond 2 s. |
 | `POST /api/shutdown` `{}` | Stops the server: it stops listening before answering. |
 | `GET /api/sessions` | The open sessions, for Reviews: `[{ id, worktree, repo, branch, waitingForClaude, updatedAt }]`, Waiting for Claude first, then the rest, the most recently active first on a tie. |
@@ -214,6 +217,8 @@ The server serves the UI and a JSON API, for the UI and the mod.
 - Each call to the server carries the token in `Authorization: Bearer <token>`; a server of another account, which has another token, rejects it.
   It no longer calls a port that another account has taken since: the tools say so, and the mod starts a server of its own.
 - It stops an older version of claude-reviews through `POST /api/shutdown` then starts it again; it uses a newer version as is, so that two Claude sessions of different versions do not stop each other's server.
+  It stops the same way a server of its own version whose `codeDate` is older than the files of its own `server/`, or absent: two branches in development carry the same version.
+  It compares them when a Claude session starts, or when it starts a server again: a change of `server/` meanwhile waits for the next Claude session.
 - When the port of the `endpoint`, held by its account, answers something other than claude-reviews, or does not answer within 2 s, nothing starts: the mod reports it through `$.ui.log`, a line of the transcript that the model does not read, and polls anyway.
 - `list_open_threads()` returns `worktree`, the root its files are relative to, `base`, the commit of the base of the session, and, except for Resolved threads and threads without a published message, the id, the status, `outdated`, the file, the side, the range re-anchored on this base on the `old` side and on the working tree on the `new` side (the one of the Anchor if it is Outdated), the lines of the Anchor and the published messages.
 - It also returns `review`, `{ body, readonly }` of a review message that no prompt gave the main conversation yet, `null` without one or in a subagent, which it then gives once, and per thread `readonly`:
@@ -250,6 +255,7 @@ The server serves the UI and a JSON API, for the UI and the mod.
   A guide prompt that an Esc drops is not submitted again, and as a first prompt it still carries the threads waiting, as a typed one does.
   Without an argument, `/review-local` asks where through `$.ui.ask` among the IDEs whose launcher it finds (`phpstorm` from the `PATH`, otherwise the JetBrains Toolbox script; `code` from the `PATH`) and the browser, the browser without a question if it finds none;
   an IDE without a launcher opens the browser and says so. The launchers and the browser start from the root of the plugin, detached by `nohup`.
+  They get the `XAUTHORITY` of `systemctl --user show-environment` when its `DISPLAY` is theirs: a terminal older than the desktop session (tmux, Orca) keeps a dead X cookie, with which the JCEF of PhpStorm, hence the preview of `Guide.md`, does not start.
 - In a repository of several worktrees (`git worktree list`, without the bare and prunable ones), Claude chooses the one to review, whatever worktree the mod follows, which a resumed Claude session starts again from its root:
   once it knows where to open, `/review-local` submits, never awaited, a prompt that lists the worktrees and asks Claude to call `open_review` on the one of the change the conversation is about, or to ask me first through `AskUserQuestion` when it cannot tell.
   That prompt carries no thread waiting, and waits for the end of the turn under way; a prompt dropped or refused is said through `$.ui.log`. With a single worktree, `/review-local` opens it at once, without a turn.

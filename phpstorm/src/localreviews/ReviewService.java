@@ -149,10 +149,14 @@ public final class ReviewService implements Disposable {
         properties.setValue(GROUP_BY, by.name());
     }
 
-    /** Shows the guide, as /guided-review asks, or else leaves it for the choice made before it, as /review-local asks. */
+    /** Shows the guide, in the Diff view, which alone has the banner of its chapters, as /guided-review asks; or else leaves it for the choice made before it, as /review-local asks. */
     void showGuide(boolean guide) {
-        if (guide) groupBy(GroupBy.GUIDE);
-        else if (groupBy() == GroupBy.GUIDE) groupBy(beforeGuide());
+        if (guide) {
+            groupBy(GroupBy.GUIDE);
+            diffView(true);
+        } else if (groupBy() == GroupBy.GUIDE) {
+            groupBy(beforeGuide());
+        }
     }
 
     /** The choice before Group By › Guide, which a session without a guide shows. */

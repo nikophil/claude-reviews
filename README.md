@@ -70,7 +70,8 @@ The PhpStorm plugin shows the same session in a "Claude Reviews" tool window, wi
 Its diff folds the unchanged code, as GitHub does, but not the lines of a thread; Collapse Unchanged Fragments, in the ⚙ of the diff, turns it off.
 In the diff, a click on a line number, or a drag over line numbers, opens a thread there;
 in the editor, where that click puts a breakpoint, the context menu of a line number offers Open Review Thread.
-`/guided-review` opens it on Group By › Guide, which groups the files by chapter, in the order Claude chose, with a pane under them that tells the chapter of the selection;
+`/guided-review` opens it on Group By › Guide, which groups the files by chapter, in the order Claude chose, opens the guide, its summary and its diagram first, and opens the files in the diff;
+a banner above each diff tells its chapter, with links to the files of the chapter, to the chapters around and to the summary;
 `/review-local` opens the files grouped as before, the guide left in the Group By menu.
 The line of the guide, under the counters, opens the whole guide in an editor tab, with its diagram drawn by the Markdown preview of the IDE.
 

@@ -1,7 +1,7 @@
 # The server stores the guide, PhpStorm alone shows it
 
 Claude writes the Guide of a session with the `write_guide` tool of the mod, which posts it to the server; the server keeps it in the session file, and every route of a session returns it.
-Only the PhpStorm client shows it, in the tree of its tool window regrouped by chapter and in an editor tab; the web page and VS Code ignore the field.
+Only the PhpStorm client shows it, in the tree of its tool window regrouped by chapter, in a banner above each diff and in an editor tab; the web page and VS Code ignore the field.
 
 The guide is written by the Claude side and read by a client, which [ADR 0004](0004-clients-and-mod-separated-by-the-api.md) only lets meet through the API: the server is the one place both reach.
 The server checks each path of a guide against the diff of the session's base, and stamps the base and the tree it was written on;

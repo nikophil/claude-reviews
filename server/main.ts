@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { chmod, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { extname, join } from 'node:path';
@@ -16,8 +16,10 @@ const TYPES: Record<string, string> = {
 
 const MAX_BODY = 1024 * 1024;
 
-// The mod compares it with its own, and replaces a server of another version.
+// The mod compares both with its own, and replaces a server of an older version, or of the same version with older code.
 const { version } = JSON.parse(await readFile(join(import.meta.dirname, '..', '.claude-plugin', 'plugin.json'), 'utf8'));
+/** The date of the code this server runs, read once, at its start: the last change of a file of its folder. */
+const codeDate = Math.max(...await Promise.all((await readdir(import.meta.dirname)).map(async name => (await stat(join(import.meta.dirname, name))).mtimeMs)));
 
 function json(res: ServerResponse, status: number, body: unknown): void {
     res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
@@ -97,7 +99,7 @@ export function start(port: number, notify = (argv: string[]) => { execFile(argv
             return json(res, 401, { error: 'unauthorized' });
         }
         try {
-            if (url.pathname === '/api/health' && req.method === 'GET') return json(res, 200, { app: 'claude-reviews', version });
+            if (url.pathname === '/api/health' && req.method === 'GET') return json(res, 200, { app: 'claude-reviews', version, codeDate });
             if (url.pathname === '/api/inbox' && req.method === 'GET') return json(res, 200, await inbox(`http://${req.headers.host}`));
             if (url.pathname === '/api/me' && req.method === 'GET') {
                 const [login, name] = await Promise.all([githubLogin(), userName()]);
