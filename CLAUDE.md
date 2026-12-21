@@ -203,9 +203,9 @@ The server serves the UI and a JSON API, for the UI and the mod.
 - On `session.start`, the mod links the Claude session to the worktree through `git rev-parse --show-toplevel` on the `cwd`, registers its tools, then starts the server.
 - A Claude session out of any worktree, as an Orca bot in its folder, registers only `open_review` and `write_guide`, with `/review-local` and `/guided-review`,
   and answers no thread: the Claude session of the worktree, a worker of the bot, does; a `/cd` into a worktree leaves it so.
-  It polls every 2 s, without `&claude`, the worktrees it opened with `open_review`:
+  It polls every 2 s, without `&claude`, the worktrees it opened with `open_review`, each until it has no open session any longer:
   a Send that leaves threads waiting there while no Claude session runs in the worktree (`claudeSession` false) makes it submit, once per Send, the prompt that asks Claude to start one there, which reads them at its first prompt;
-  a Send seen while one runs waits for its end, and nothing relaunches, forks, notifies or shows a status line.
+  a Send seen while one runs waits for its end, a new session of the worktree counts its Sends afresh, and nothing relaunches, forks, notifies or shows a status line.
   There `/review-local` submits the prompt that asks Claude to call `open_review` on the worktree of the conversation, by its absolute path, without a list of worktrees,
   and `/guided-review`, with a PhpStorm launcher, one that asks for `open_review` where `phpstorm`: `open_review` then opens the session without PhpStorm and answers the guide prompt,
   and PhpStorm opens at the first `write_guide` accepted, otherwise at the end of that turn; a turn of that prompt that ends without `open_review` asks for no guide any longer.

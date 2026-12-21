@@ -1906,6 +1906,41 @@ test('/review-local out of any worktree asks where, then has Claude open the rev
     assert.match(nothing.text, /nothing opened/);
 });
 
+test('out of any worktree, a new review of the worktree after an Approve counts its Sends afresh: its first Send wakes the bot', async () => {
+    const { dir, id } = await session(['Why?']);
+    const claude = await mod(away());
+    await claude.tool('open_review', { worktree: dir, where: 'browser' });
+    await claude.poll();
+
+    await api('POST', `/api/sessions/${id}/approve`, {});
+    const { id: next } = await api('POST', '/api/sessions', { worktree: dir });
+    await send(next, 'Again?');
+    await claude.poll();
+
+    assert.deepEqual(claude.seen.submitted, [reliefPrompt(dir, 1), reliefPrompt(dir, 1)]);
+});
+
+test('out of any worktree, the poll stops reading a worktree that has no open review any longer, until open_review opens it again', async () => {
+    const { dir, id } = await session(['Why?']);
+    const claude = await mod(away());
+    await claude.tool('open_review', { worktree: dir, where: 'browser' });
+    await claude.poll();
+
+    await api('POST', `/api/sessions/${id}/approve`, {});
+    await claude.poll();
+    claude.seen.fetched.length = 0;
+    await claude.poll();
+
+    assert.deepEqual(claude.seen.fetched, []);
+
+    await claude.tool('open_review', { worktree: dir, where: 'browser' });
+    const { id: next } = await api('GET', `/api/sessions?worktree=${encodeURIComponent(dir)}`);
+    await send(next, 'Again?');
+    await claude.poll();
+
+    assert.deepEqual(claude.seen.submitted, [reliefPrompt(dir, 1), reliefPrompt(dir, 1)]);
+});
+
 test('open_review out of any worktree opens the review, where write_guide then writes; a Send there wakes nobody while a Claude session runs in the worktree, and wakes the bot once it is gone', async () => {
     const { dir, id } = await session(['Why?']);
     const claude = await mod(away());

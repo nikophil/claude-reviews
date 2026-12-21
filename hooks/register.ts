@@ -147,8 +147,8 @@ let starting: Promise<boolean> | undefined;
 let failedAt = -Infinity;
 /** The last failure logged, which a start failing the same way does not log again. */
 let reported: string | undefined;
-/** Out of any worktree, the worktrees this Claude session opened, each with the last Send it woke Claude for. */
-let relieving = new Map<string, number>();
+/** Out of any worktree, the worktrees this Claude session opened, each with the last Send it woke Claude for, and its session: another session counts its Sends afresh. */
+let relieving = new Map<string, { session?: string; sends: number }>();
 
 const silent = () => `claude-reviews does not answer${base ? ` on ${base}` : ''}`;
 
@@ -569,12 +569,15 @@ async function pick($: EngineInterface): Promise<{ text: string }> {
 async function relieve($: EngineInterface): Promise<void> {
     for (const worktree of relieving.keys()) {
         const res = await api($, 'GET', `/api/sessions?worktree=${encodeURIComponent(worktree)}`);
+        // No open review any longer, approved or its worktree gone: a later open_review watches it again.
+        if (res.status === 404) relieving.delete(worktree);
         if (res.status !== 200 || !Array.isArray(res.body?.threads)) continue;
         const open: Session & { claudeSession: boolean } = res.body;
         const waiting = open.threads.filter(thread => thread.status === 'waiting-for-claude').length;
-        // Read after the call: a poll that overlaps this one may have handled the Send meanwhile.
-        if (!waiting || open.claudeSession || open.sends <= relieving.get(worktree)!) continue;
-        relieving.set(worktree, open.sends);
+        // Read after the call: a poll that overlaps this one may have handled the Send, or dropped the worktree, meanwhile.
+        const handled = relieving.get(worktree);
+        if (!handled || !waiting || open.claudeSession || (handled.session === open.id && open.sends <= handled.sends)) continue;
+        relieving.set(worktree, { session: open.id, sends: open.sends });
         // ponytail: a prompt dropped or refused is not submitted again; the next Send wakes Claude again.
         void $.prompt.submit({ text: reliefPrompt(worktree, waiting) }).catch(() => {});
     }
@@ -582,7 +585,7 @@ async function relieve($: EngineInterface): Promise<void> {
 
 /** Out of any worktree, watches the worktree opened, from no Send handled: threads already waiting there wake Claude at the next poll. */
 function relief(worktree: string): void {
-    if (root === undefined && !relieving.has(worktree)) relieving.set(worktree, 0);
+    if (root === undefined && !relieving.has(worktree)) relieving.set(worktree, { sends: 0 });
 }
 
 /** open_review after pick(): the session of the worktree, where write_guide then writes, PhpStorm to open once the guide is written, and the guide prompt as the answer. */
