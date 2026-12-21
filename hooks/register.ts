@@ -1,5 +1,5 @@
 import type { EngineInterface, Register } from 'claude-code';
-import { delivered, due, forked, forkEnded, forking, forkPrompt, forks, greet, guidePrompt, idle, inside, listeners, look, notified, openPrompt, pickPrompt, prompt, resumed, sending, start, status, submitted, touched, turnEnded, turnStarted, type Seen, type Watch } from './watch.ts';
+import { delivered, due, forked, forkEnded, forking, forkPrompt, forks, greet, guidePrompt, idle, inside, listeners, look, notified, openPrompt, pickPrompt, prompt, reliefPrompt, resumed, sending, start, status, submitted, touched, turnEnded, turnStarted, type Seen, type Watch } from './watch.ts';
 
 type Thread = { id: number; status: string | null; readonly?: boolean; anchor: any; at?: { start: number; end: number } | null; messages: { author: string; body: string; date: string | null; review?: number }[] };
 type Session = { id: string; sends: number; reanchoredOn?: { base: string; tree: string }; reviews?: { review: number; body: string; readonly: boolean }[]; threads: Thread[] };
@@ -147,6 +147,8 @@ let starting: Promise<boolean> | undefined;
 let failedAt = -Infinity;
 /** The last failure logged, which a start failing the same way does not log again. */
 let reported: string | undefined;
+/** Out of any worktree, the worktrees this Claude session opened, each with the last Send it woke Claude for. */
+let relieving = new Map<string, number>();
 
 const silent = () => `claude-reviews does not answer${base ? ` on ${base}` : ''}`;
 
@@ -560,11 +562,35 @@ async function pick($: EngineInterface): Promise<{ text: string }> {
     return { text: 'claude-reviews: Claude picks the worktree and writes its guide; PhpStorm opens once it is written' };
 }
 
+/**
+ * The poll of a Claude session out of any worktree: a Send that leaves threads waiting where no Claude session runs wakes it once, to start one there.
+ * It reads without `&claude`: it is no Claude session of the worktree. A Send seen while one runs there waits for its end.
+ */
+async function relieve($: EngineInterface): Promise<void> {
+    for (const worktree of relieving.keys()) {
+        const res = await api($, 'GET', `/api/sessions?worktree=${encodeURIComponent(worktree)}`);
+        if (res.status !== 200 || !Array.isArray(res.body?.threads)) continue;
+        const open: Session & { claudeSession: boolean } = res.body;
+        const waiting = open.threads.filter(thread => thread.status === 'waiting-for-claude').length;
+        // Read after the call: a poll that overlaps this one may have handled the Send meanwhile.
+        if (!waiting || open.claudeSession || open.sends <= relieving.get(worktree)!) continue;
+        relieving.set(worktree, open.sends);
+        // ponytail: a prompt dropped or refused is not submitted again; the next Send wakes Claude again.
+        void $.prompt.submit({ text: reliefPrompt(worktree, waiting) }).catch(() => {});
+    }
+}
+
+/** Out of any worktree, watches the worktree opened, from no Send handled: threads already waiting there wake Claude at the next poll. */
+function relief(worktree: string): void {
+    if (root === undefined && !relieving.has(worktree)) relieving.set(worktree, 0);
+}
+
 /** open_review after pick(): the session of the worktree, where write_guide then writes, PhpStorm to open once the guide is written, and the guide prompt as the answer. */
 async function guide($: EngineInterface, found: { top: string; common: string }): Promise<{ result: string } | { deny: string }> {
     const { launcher } = picking!;
     picking = undefined;
     enter(found);
+    relief(found.top);
     const opened = await api($, 'POST', '/api/sessions', { worktree: found.top });
     if (opened.status !== 200) return { deny: opened.body.error };
     const session = main.session = opened.body.id as string;
@@ -579,7 +605,7 @@ async function guide($: EngineInterface, found: { top: string; common: string })
 export const register: Register = on => {
     // Each register starts afresh, as a reloaded module does: the node tests register it several times.
     [base, token, root, main, pins, common, shell, watch, greeted, guiding, guided, shown, uid, blocked, opening, picked, picking] = ['', '', undefined, { worktree: undefined, session: undefined }, new Map(), undefined, '', start, false, '', undefined, undefined, undefined, new Set(), undefined, false, undefined];
-    [starting, failedAt, reported] = [undefined, -Infinity, undefined];
+    [starting, failedAt, reported, relieving] = [undefined, -Infinity, undefined, new Map()];
     registered++;
 
     // Registered first, so that it holds every tool call, this mod's own included: a call that waited for my answer ends with it, run or refused.
@@ -608,7 +634,8 @@ export const register: Register = on => {
         return result;
     });
 
-    // Out of any worktree, as an Orca bot in its folder, the mod opens reviews and writes guides, and neither polls nor wakes: the Claude session of the worktree answers its threads.
+    // Out of any worktree, as an Orca bot in its folder, the mod opens reviews and writes guides, and answers no thread: the Claude session of the worktree does,
+    // which the mod asks Claude to start when a Send finds none there.
     // ponytail: a Claude session that starts out of a worktree stays so, even once /cd takes it into one.
     on('session.start', async ($, e, next) => {
         enter(await top($, e.cwd));
@@ -616,7 +643,10 @@ export const register: Register = on => {
         for (const tool of TOOLS) if (!away || AWAY.includes(tool.name)) await $.tool.register({ ...tool, isDeferred: false });
         await $.command.register({ name: 'review-local', description: 'Opens the claude-reviews session of this worktree in PhpStorm, VS Code or the browser: phpstorm, vscode, browser, or a question', immediate: true });
         await $.command.register({ name: 'guided-review', description: 'Has Claude write the guide of the claude-reviews session of this worktree, then opens it in PhpStorm', immediate: true });
-        if (away) return next(e);
+        if (away) {
+            $.clock.every(2000, () => relieve($));
+            return next(e);
+        }
         [root, shell] = [e.cwd, e.cwd];
         // The endpoint file, if a server already wrote it, so the poll and the first prompt have a server to call before serve() returns.
         const ep = await endpoint($);
@@ -799,6 +829,7 @@ export const register: Register = on => {
         if (!where) return { deny: 'The user dismissed the question: nothing opened' };
         // The poll, the tools and the wake follow the worktree opened, or its review would say no Claude session runs there.
         enter(found);
+        relief(found.top);
         // Opened on purpose: /guided-review does not ask about it again.
         picked = true;
         const { error, text } = await open($, main, where);

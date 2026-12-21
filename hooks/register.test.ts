@@ -6,11 +6,11 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { after, before, test } from 'node:test';
+import { after, before, mock, test } from 'node:test';
 import { dataHome, git, removeRepos, repo, vanish, worktree, write } from '../server/fixture.ts';
 import { notification, start } from '../server/main.ts';
 import { register } from './register.ts';
-import { forkPrompt, guidePrompt, openPrompt, pickPrompt, prompt } from './watch.ts';
+import { forkPrompt, guidePrompt, openPrompt, pickPrompt, prompt, reliefPrompt } from './watch.ts';
 
 dataHome();
 const ROOT = join(import.meta.dirname, '..');
@@ -1859,11 +1859,31 @@ test('the guide prompt as the first prompt of a Claude session carries the threa
 /** A folder out of any repository, as the home of an Orca bot. */
 const away = () => mkdtempSync(join(tmpdir(), 'bot-'));
 
-test('a Claude session that starts out of any worktree, as an Orca bot, registers open_review and write_guide alone, and polls nothing', async () => {
+test('a Claude session that starts out of any worktree, as an Orca bot, registers open_review and write_guide alone, and its poll reads no worktree until it opens one', async () => {
     const claude = await mod(away());
 
+    await claude.poll();
+
     assert.deepEqual(claude.seen.tools.map(tool => tool.name), ['open_review', 'write_guide']);
-    assert.deepEqual(claude.seen.polls, []);
+    assert.deepEqual(claude.seen.fetched, []);
+});
+
+test('out of any worktree, a Send that leaves threads waiting in a review the bot opened, where no Claude session runs, wakes the bot once to start one there', async () => {
+    const { dir, id } = await session([]);
+    const claude = await mod(away());
+    await claude.tool('open_review', { worktree: dir, where: 'browser' });
+    await claude.poll();
+
+    await send(id, 'And this?');
+    await claude.poll();
+    await claude.poll();
+
+    assert.deepEqual(claude.seen.submitted, [reliefPrompt(dir, 1)]);
+    assert.equal(reliefPrompt(dir, 1), `claude-reviews: 1 thread waits for Claude in the review of the worktree ${dir}, and no Claude session runs there to answer it. `
+        + 'Start a Claude session in that worktree, as a worker of yours: it reads the threads at its first prompt. Do not answer them yourself.');
+    assert.match(reliefPrompt(dir, 2), /^claude-reviews: 2 threads wait for Claude .* to answer them\. /);
+    assert.deepEqual(claude.seen.spawned, []);
+    assert.equal((await api('GET', `/api/sessions/${id}`)).claudeSession, false);
 });
 
 test('/review-local out of any worktree asks where, then has Claude open the review of the worktree of the conversation, and opens nothing itself', async () => {
@@ -1886,24 +1906,38 @@ test('/review-local out of any worktree asks where, then has Claude open the rev
     assert.match(nothing.text, /nothing opened/);
 });
 
-test('open_review out of any worktree opens the review, where write_guide then writes, but a Send there wakes nobody: the Claude session of the worktree answers it', async () => {
+test('open_review out of any worktree opens the review, where write_guide then writes; a Send there wakes nobody while a Claude session runs in the worktree, and wakes the bot once it is gone', async () => {
     const { dir, id } = await session(['Why?']);
     const claude = await mod(away());
+    // The worker of the worktree, a Claude session that polls it.
+    const worker = () => api('GET', `/api/sessions?worktree=${encodeURIComponent(dir)}&claude`);
+    await worker();
 
     const opened = await claude.tool('open_review', { worktree: dir, where: 'browser' });
     const written = await claude.tool('write_guide', guide(['a.txt']));
     await send(id, 'And this?');
+    await worker();
     const prompted = await claude.fire('prompt.submit', { text: 'Next', wait: false, origin: { kind: 'composer' } });
     await claude.fire('turn.complete', { reason: 'answer', answer: '', turnId: 't1' });
-    await claude.settle();
+    await claude.poll();
 
     assert.equal(opened.result, `Opened the review of ${dir}`);
     assert.match(written.result, /^Written on HEAD/);
-    assert.deepEqual(claude.seen.polls, []);
     assert.equal(prompted.context, undefined);
     assert.deepEqual(claude.seen.submitted, []);
     assert.deepEqual(claude.seen.spawned, []);
-    assert.equal((await api('GET', `/api/sessions/${id}`)).claudeSession, false);
+
+    // The worker ends with the threads still waiting: its last read gets 10 s old.
+    mock.timers.enable({ apis: ['Date'], now: Date.now() });
+    try {
+        mock.timers.tick(10_001);
+        await claude.poll();
+        await claude.poll();
+    } finally {
+        mock.timers.reset();
+    }
+
+    assert.deepEqual(claude.seen.submitted, [reliefPrompt(dir, 2)]);
 });
 
 test('/guided-review out of any worktree has Claude pick the worktree with open_review, which answers the guide prompt, and opens PhpStorm once write_guide is accepted', async () => {
@@ -1926,6 +1960,10 @@ test('/guided-review out of any worktree has Claude pick the worktree with open_
 
     assert.equal(storms(claude, dir), 1, JSON.stringify(claude.seen.run));
     assert.equal((await api('GET', `/api/sessions/${id}`)).showGuide, true, 'PhpStorm shows the guide');
+    await send(id, 'And this?');
+    await claude.poll();
+
+    assert.deepEqual(claude.seen.submitted, [pickPrompt(), reliefPrompt(dir, 1)], 'the bot watches the worktree it picked');
 });
 
 test('/guided-review out of any worktree without a PhpStorm launcher submits nothing and says that only PhpStorm shows the guide', async () => {

@@ -66,6 +66,13 @@ export function pickPrompt(): string {
         + 'If several could be meant, or if the conversation does not tell, ask the user which one with AskUserQuestion first: never guess. Then do what its answer asks.';
 }
 
+/** The prompt of a Claude session out of any worktree, as an Orca bot, when threads wait in a review it opened and no Claude session runs there to answer them. */
+export function reliefPrompt(worktree: string, waiting: number): string {
+    const threads = waiting > 1 ? `${waiting} threads wait` : `${waiting} thread waits`;
+    return `claude-reviews: ${threads} for Claude in the review of the worktree ${worktree}, and no Claude session runs there to answer ${waiting > 1 ? 'them' : 'it'}. `
+        + 'Start a Claude session in that worktree, as a worker of yours: it reads the threads at its first prompt. Do not answer them yourself.';
+}
+
 /** The prompt of /guided-review: Claude writes the guide as the author of the change, or as a reader of someone else's. */
 export function guidePrompt(worktree: string, base: string): string {
     return `claude-reviews: write the guide of the review of the worktree ${worktree} with write_guide: a reading order of its diff, \`git diff ${base}\` and the untracked files, not a hunt for bugs. `
