@@ -201,6 +201,11 @@ The server serves the UI and a JSON API, for the UI and the mod.
 ## Mod
 
 - On `session.start`, the mod links the Claude session to the worktree through `git rev-parse --show-toplevel` on the `cwd`, registers its tools, then starts the server.
+- A Claude session out of any worktree, as an Orca bot in its folder, registers only `open_review` and `write_guide`, with `/review-local` and `/guided-review`,
+  and neither polls, wakes, relaunches, forks, nor reads with `&claude`: the Claude session of the worktree, a worker of the bot, answers its threads; a `/cd` into a worktree leaves it so.
+  There `/review-local` submits the prompt that asks Claude to call `open_review` on the worktree of the conversation, by its absolute path, without a list of worktrees,
+  and `/guided-review`, with a PhpStorm launcher, one that asks for `open_review` where `phpstorm`: `open_review` then opens the session without PhpStorm and answers the guide prompt,
+  and PhpStorm opens at the first `write_guide` accepted, otherwise at the end of that turn; a turn of that prompt that ends without `open_review` asks for no guide any longer.
 - It then follows `$.session.root()`, which `/cd` and EnterWorktree move: another worktree starts again from a fresh state, like a Claude session that starts there.
   A fork still answering keeps the worktree and the session it was spawned for, by its `agentId`, and its tools write there.
 - It follows the same way the last worktree of the repository (same `--git-common-dir`) that the main loop touched:
@@ -259,6 +264,8 @@ The server serves the UI and a JSON API, for the UI and the mod.
 - In a repository of several worktrees (`git worktree list`, without the bare and prunable ones), Claude chooses the one to review, whatever worktree the mod follows, which a resumed Claude session starts again from its root:
   once it knows where to open, `/review-local` submits, never awaited, a prompt that lists the worktrees and asks Claude to call `open_review` on the one of the change the conversation is about, or to ask me first through `AskUserQuestion` when it cannot tell.
   That prompt carries no thread waiting, and waits for the end of the turn under way; a prompt dropped or refused is said through `$.ui.log`. With a single worktree, `/review-local` opens it at once, without a turn.
+- A host that sends a typed command from another program, the chat of Orca or the SDK, gives it no consent, and refuses a submit while the command's hook holds the turn:
+  the prompt of `/review-local` or `/guided-review` then goes once the hook returned, as a prompt of the mod.
 - `open_review({ worktree, where })` opens the session of the worktree that holds this absolute path, and the mod then follows it, so that the poll, the tools and the wake go there;
   without `where`, it asks me as `/review-local` does, and a dismissed question opens nothing. A subagent is refused. The URL, which carries the token, goes to `$.ui.log`, which the model does not read.
 - When the worktree the mod follows, moved only by the writes and the `cd` above, is not the one of `$.session.root()`, `/guided-review` first asks through `$.ui.ask` which one to open, the latter first:

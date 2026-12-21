@@ -55,7 +55,15 @@ export function openPrompt(where: string, worktrees: { path: string; branch?: st
     return `claude-reviews: the user typed /review-local. Open the review with open_review, where "${where}", on the worktree of the change this conversation is about: `
         + 'the one you last worked on or discussed with the user, which may not be the one this Claude session started in. '
         + 'If several could be meant, or if the conversation does not tell, ask the user which one with AskUserQuestion first: never guess. '
-        + `Do nothing else, and answer in one line.\n\nThe worktrees of the repository:${worktrees.map(({ path, branch }) => `\n- ${path} (${branch ?? 'detached HEAD'})`).join('')}`;
+        + `Do nothing else, and answer in one line.\n\n${worktrees.length
+            ? `The worktrees of the repository:${worktrees.map(({ path, branch }) => `\n- ${path} (${branch ?? 'detached HEAD'})`).join('')}`
+            : 'This Claude session runs in no worktree: name the worktree by its absolute path.'}`;
+}
+
+/** The prompt of /guided-review in a Claude session out of any worktree: Claude names the worktree, and open_review answers the guide prompt. */
+export function pickPrompt(): string {
+    return 'claude-reviews: the user typed /guided-review. Call open_review, where "phpstorm", on the worktree of the change this conversation is about, by its absolute path. '
+        + 'If several could be meant, or if the conversation does not tell, ask the user which one with AskUserQuestion first: never guess. Then do what its answer asks.';
 }
 
 /** The prompt of /guided-review: Claude writes the guide as the author of the change, or as a reader of someone else's. */
