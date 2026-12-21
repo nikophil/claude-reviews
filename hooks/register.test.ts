@@ -10,7 +10,7 @@ import { after, before, test } from 'node:test';
 import { dataHome, git, removeRepos, repo, vanish, worktree, write } from '../server/fixture.ts';
 import { notification, start } from '../server/main.ts';
 import { register } from './register.ts';
-import { forkPrompt, guidePrompt, openPrompt, prompt } from './watch.ts';
+import { forkPrompt, guidePrompt, openPrompt, pickPrompt, prompt } from './watch.ts';
 
 dataHome();
 const ROOT = join(import.meta.dirname, '..');
@@ -44,9 +44,10 @@ async function api(method: string, path: string, body?: unknown): Promise<any> {
  * `choice`, the answer to its question, none for a dismissed one; `down`, whether the server fails from the start;
  * `env`, variables the mod reads instead of this process's (SSH_* left out unless given); `uid` and `procNet`, what `id -u` and `cat /proc/net/tcp…` print, empty by default
  * (an unknown owner, trusted); `endpointText`, the endpoint file written instead of the one naming `serverPort`; `sleep`, what $.clock.sleep waits for, nothing by default;
- * `launched`, what the launch of a server does instead of starting one, nothing by default; `dated`, whether the mod can read the date of its own server code, not by default.
+ * `launched`, what the launch of a server does instead of starting one, nothing by default; `dated`, whether the mod can read the date of its own server code, not by default;
+ * `host`, whether the host gives a typed command no consent, as the chat of Orca and the SDK, not by default.
  */
-async function mod(cwd: string, { serverPort = port as number | string, launcher = '', code = '', choice = undefined as string | undefined, down = false, env = {} as Record<string, string>, uid = '', procNet = '', endpointText = undefined as string | undefined, sleep = async () => {}, launched = () => {}, dated = false } = {}) {
+async function mod(cwd: string, { serverPort = port as number | string, launcher = '', code = '', choice = undefined as string | undefined, down = false, env = {} as Record<string, string>, uid = '', procNet = '', endpointText = undefined as string | undefined, sleep = async () => {}, launched = () => {}, dated = false, host = false } = {}) {
     let proc = procNet;
     const hooks: { event: string; matcher: Record<string, string>; hook: Function }[] = [];
     const on = (event: string, matcher: any, hook?: Function) => {
@@ -99,7 +100,7 @@ async function mod(cwd: string, { serverPort = port as number | string, launcher
         prompt: {
             // As the host: a command.run hook holds the turn, which a submit without consent would wait on.
             submit: async ({ text, consent }: { text: string; consent?: string }) => {
-                if (commanding && !consent) throw new Error('it would wait on the turn this hook is holding');
+                if (commanding && (!consent || host)) throw new Error('it would wait on the turn this hook is holding');
                 seen.submitted.push(text);
                 return { text, ...await answer };
             },
@@ -1853,4 +1854,105 @@ test('the guide prompt as the first prompt of a Claude session carries the threa
 
     assert.deepEqual(first.text, guidePrompt(dir, (await api('GET', `/api/sessions/${id}/tree`)).base));
     assert.deepEqual(first.context, [prompt(dir, 2)]);
+});
+
+/** A folder out of any repository, as the home of an Orca bot. */
+const away = () => mkdtempSync(join(tmpdir(), 'bot-'));
+
+test('a Claude session that starts out of any worktree, as an Orca bot, registers open_review and write_guide alone, and polls nothing', async () => {
+    const claude = await mod(away());
+
+    assert.deepEqual(claude.seen.tools.map(tool => tool.name), ['open_review', 'write_guide']);
+    assert.deepEqual(claude.seen.polls, []);
+});
+
+test('/review-local out of any worktree asks where, then has Claude open the review of the worktree of the conversation, and opens nothing itself', async () => {
+    const claude = await mod(away(), { launcher: '/opt/bin/phpstorm', choice: 'PhpStorm' });
+
+    const command = await claude.fire('command.run', { command: 'review-local', args: '' });
+
+    assert.deepEqual(claude.seen.asked, ['Where to open the review?']);
+    assert.deepEqual(claude.seen.submitted, [openPrompt('phpstorm', [])]);
+    assert.match(openPrompt('phpstorm', []), /open_review, where "phpstorm"/);
+    assert.match(openPrompt('phpstorm', []), /This Claude session runs in no worktree: name the worktree by its absolute path\.$/);
+    assert.doesNotMatch(openPrompt('phpstorm', []), /The worktrees of the repository/);
+    assert.match(command.text, /Claude opens the review/);
+    assert.ok(!claude.seen.run.some(argv => argv.includes('/opt/bin/phpstorm')));
+
+    const dismissed = await mod(away(), { launcher: '/opt/bin/phpstorm' });
+    const nothing = await dismissed.fire('command.run', { command: 'review-local', args: '' });
+
+    assert.deepEqual(dismissed.seen.submitted, []);
+    assert.match(nothing.text, /nothing opened/);
+});
+
+test('open_review out of any worktree opens the review, where write_guide then writes, but a Send there wakes nobody: the Claude session of the worktree answers it', async () => {
+    const { dir, id } = await session(['Why?']);
+    const claude = await mod(away());
+
+    const opened = await claude.tool('open_review', { worktree: dir, where: 'browser' });
+    const written = await claude.tool('write_guide', guide(['a.txt']));
+    await send(id, 'And this?');
+    const prompted = await claude.fire('prompt.submit', { text: 'Next', wait: false, origin: { kind: 'composer' } });
+    await claude.fire('turn.complete', { reason: 'answer', answer: '', turnId: 't1' });
+    await claude.settle();
+
+    assert.equal(opened.result, `Opened the review of ${dir}`);
+    assert.match(written.result, /^Written on HEAD/);
+    assert.deepEqual(claude.seen.polls, []);
+    assert.equal(prompted.context, undefined);
+    assert.deepEqual(claude.seen.submitted, []);
+    assert.deepEqual(claude.seen.spawned, []);
+    assert.equal((await api('GET', `/api/sessions/${id}`)).claudeSession, false);
+});
+
+test('/guided-review out of any worktree has Claude pick the worktree with open_review, which answers the guide prompt, and opens PhpStorm once write_guide is accepted', async () => {
+    const { dir, id } = await session([]);
+    const claude = await mod(away(), { launcher: '/opt/bin/phpstorm' });
+
+    const command = await claude.fire('command.run', { command: 'guided-review', args: '' });
+    const picked = await claude.tool('open_review', { worktree: dir, where: 'phpstorm' });
+    const { base } = await api('GET', `/api/sessions/${id}/tree`);
+
+    assert.equal(command.text, 'claude-reviews: Claude picks the worktree and writes its guide; PhpStorm opens once it is written');
+    assert.deepEqual(claude.seen.submitted, [pickPrompt()]);
+    assert.match(pickPrompt(), /open_review, where "phpstorm"/);
+    assert.match(pickPrompt(), /ask the user .*AskUserQuestion/);
+    assert.equal(picked.result, guidePrompt(dir, base));
+    assert.equal(storms(claude, dir), 0);
+    assert.equal((await api('GET', `/api/sessions/${id}`)).showRequestedAt, null);
+
+    await claude.tool('write_guide', guide(['a.txt']));
+
+    assert.equal(storms(claude, dir), 1, JSON.stringify(claude.seen.run));
+    assert.equal((await api('GET', `/api/sessions/${id}`)).showGuide, true, 'PhpStorm shows the guide');
+});
+
+test('/guided-review out of any worktree without a PhpStorm launcher submits nothing and says that only PhpStorm shows the guide', async () => {
+    const claude = await mod(away());
+
+    const command = await claude.fire('command.run', { command: 'guided-review', args: '' });
+
+    assert.deepEqual(claude.seen.submitted, []);
+    assert.equal(command.text, 'claude-reviews: PhpStorm not found: only PhpStorm shows the guide');
+});
+
+test('in a host that gives a typed command no consent, as the chat of Orca, /review-local and /guided-review submit their prompt once the command returned', async () => {
+    const claude = await mod(away(), { launcher: '/opt/bin/phpstorm', choice: 'PhpStorm', host: true });
+
+    await claude.fire('command.run', { command: 'review-local', args: '' });
+    await claude.fire('command.run', { command: 'guided-review', args: '' });
+    await claude.settle();
+
+    assert.deepEqual(claude.seen.submitted, [openPrompt('phpstorm', []), pickPrompt()]);
+    assert.deepEqual(claude.seen.log, []);
+
+    const { dir, id } = await session([]);
+    const inside = await mod(dir, { launcher: '/opt/bin/phpstorm', host: true });
+
+    await inside.fire('command.run', { command: 'guided-review', args: '' });
+    await inside.settle();
+
+    assert.deepEqual(inside.seen.submitted, [guidePrompt(dir, (await api('GET', `/api/sessions/${id}/tree`)).base)]);
+    assert.equal(storms(inside, dir), 0, 'PhpStorm waits for the guide');
 });

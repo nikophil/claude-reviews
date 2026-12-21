@@ -1,5 +1,5 @@
 import type { EngineInterface, Register } from 'claude-code';
-import { delivered, due, forked, forkEnded, forking, forkPrompt, forks, greet, guidePrompt, idle, inside, listeners, look, notified, openPrompt, prompt, resumed, sending, start, status, submitted, touched, turnEnded, turnStarted, type Seen, type Watch } from './watch.ts';
+import { delivered, due, forked, forkEnded, forking, forkPrompt, forks, greet, guidePrompt, idle, inside, listeners, look, notified, openPrompt, pickPrompt, prompt, resumed, sending, start, status, submitted, touched, turnEnded, turnStarted, type Seen, type Watch } from './watch.ts';
 
 type Thread = { id: number; status: string | null; readonly?: boolean; anchor: any; at?: { start: number; end: number } | null; messages: { author: string; body: string; date: string | null; review?: number }[] };
 type Session = { id: string; sends: number; reanchoredOn?: { base: string; tree: string }; reviews?: { review: number; body: string; readonly: boolean }[]; threads: Thread[] };
@@ -99,6 +99,9 @@ const TOOLS = [
     },
 ];
 
+/** The tools of a Claude session out of any worktree: it opens reviews and writes guides, and answers no thread. */
+const AWAY = ['open_review', 'write_guide'];
+
 let base = '';
 /** The token of this account's server, read from the endpoint file: every API call carries it, another account's server rejects it. */
 let token = '';
@@ -128,6 +131,8 @@ let guiding = '';
 let guided: { session: string; worktree: string; launcher: string; entered: boolean } | undefined;
 /** Whether /guided-review asked which worktree to open since the mod last moved: the answer holds until Claude moves it again. */
 let picked = false;
+/** The PhpStorm launcher of a /guided-review typed out of any worktree, until open_review names the worktree. */
+let picking: string | undefined;
 /** The status line on screen, undefined for none. */
 let shown: string | undefined;
 /** This account's uid, from `id -u`; '' when unknown, undefined before the first look. */
@@ -531,10 +536,49 @@ async function reviewed($: EngineInterface): Promise<{ text: string } | { at: Pl
     return { at, session };
 }
 
+/**
+ * Submits the prompt of a command the user typed, with its consent: a turn of theirs. A host that gives the command no consent, the chat of Orca or the SDK,
+ * which sends it from another program, refuses a submit while the command's hook holds the turn: it then goes once the hook returned, as a prompt of the mod.
+ */
+function typed($: EngineInterface, text: string, consent: string): ReturnType<EngineInterface['prompt']['submit']> {
+    return $.prompt.submit({ text, consent }).catch(() => new Promise((resolve, reject) => {
+        $.clock.after(0, () => { $.prompt.submit({ text }).then(resolve, reject); });
+    }));
+}
+
+/** /guided-review out of any worktree: Claude names the worktree with open_review, which then answers the guide prompt. */
+async function pick($: EngineInterface): Promise<{ text: string }> {
+    const launcher = await phpstorm($);
+    if (!launcher) return { text: 'claude-reviews: PhpStorm not found: only PhpStorm shows the guide' };
+    picking = launcher;
+    const failed = (why: string) => {
+        picking = undefined;
+        $.ui.log(`claude-reviews: no guide asked: ${why}`);
+    };
+    // Never awaited, with the consent of the typed command, as the prompt of /review-local.
+    typed($, pickPrompt(), 'Typed /guided-review').then(result => { if (result.drop !== undefined) failed(result.drop); }, error => failed(error.message));
+    return { text: 'claude-reviews: Claude picks the worktree and writes its guide; PhpStorm opens once it is written' };
+}
+
+/** open_review after pick(): the session of the worktree, where write_guide then writes, PhpStorm to open once the guide is written, and the guide prompt as the answer. */
+async function guide($: EngineInterface, found: { top: string; common: string }): Promise<{ result: string } | { deny: string }> {
+    const launcher = picking!;
+    picking = undefined;
+    enter(found);
+    const opened = await api($, 'POST', '/api/sessions', { worktree: found.top });
+    if (opened.status !== 200) return { deny: opened.body.error };
+    const session = main.session = opened.body.id as string;
+    const tree = await api($, 'GET', `/api/sessions/${session}/tree`);
+    if (tree.status !== 200) return { deny: tree.body.error };
+    // Entered: the end of this turn opens PhpStorm, guide or not.
+    guided = { session, worktree: found.top, launcher, entered: true };
+    return { result: guidePrompt(found.top, tree.body.base) };
+}
+
 // ponytail: the matchers spell the plugin's name, local-reviews; renaming the plugin means renaming them.
 export const register: Register = on => {
     // Each register starts afresh, as a reloaded module does: the node tests register it several times.
-    [base, token, root, main, pins, common, shell, watch, greeted, guiding, guided, shown, uid, blocked, opening, picked] = ['', '', undefined, { worktree: undefined, session: undefined }, new Map(), undefined, '', start, false, '', undefined, undefined, undefined, new Set(), undefined, false];
+    [base, token, root, main, pins, common, shell, watch, greeted, guiding, guided, shown, uid, blocked, opening, picked, picking] = ['', '', undefined, { worktree: undefined, session: undefined }, new Map(), undefined, '', start, false, '', undefined, undefined, undefined, new Set(), undefined, false, undefined];
     [starting, failedAt, reported] = [undefined, -Infinity, undefined];
     registered++;
 
@@ -564,17 +608,19 @@ export const register: Register = on => {
         return result;
     });
 
-    // ponytail: a Claude session that starts out of a worktree leaves the mod off, even once /cd takes it into one.
+    // Out of any worktree, as an Orca bot in its folder, the mod opens reviews and writes guides, and neither polls nor wakes: the Claude session of the worktree answers its threads.
+    // ponytail: a Claude session that starts out of a worktree stays so, even once /cd takes it into one.
     on('session.start', async ($, e, next) => {
         enter(await top($, e.cwd));
-        if (!main.worktree) return next(e);
+        const away = !main.worktree;
+        for (const tool of TOOLS) if (!away || AWAY.includes(tool.name)) await $.tool.register({ ...tool, isDeferred: false });
+        await $.command.register({ name: 'review-local', description: 'Opens the claude-reviews session of this worktree in PhpStorm, VS Code or the browser: phpstorm, vscode, browser, or a question', immediate: true });
+        await $.command.register({ name: 'guided-review', description: 'Has Claude write the guide of the claude-reviews session of this worktree, then opens it in PhpStorm', immediate: true });
+        if (away) return next(e);
         [root, shell] = [e.cwd, e.cwd];
         // The endpoint file, if a server already wrote it, so the poll and the first prompt have a server to call before serve() returns.
         const ep = await endpoint($);
         if (ep) adopt(ep);
-        for (const tool of TOOLS) await $.tool.register({ ...tool, isDeferred: false });
-        await $.command.register({ name: 'review-local', description: 'Opens the claude-reviews session of this worktree in PhpStorm, VS Code or the browser: phpstorm, vscode, browser, or a question', immediate: true });
-        await $.command.register({ name: 'guided-review', description: 'Has Claude write the guide of the claude-reviews session of this worktree, then opens it in PhpStorm', immediate: true });
         // Not awaited: a poll before the server is ready fails, and leaves the watch as it is.
         void revive($, ep);
         // ponytail: an interval the engine ends (a refused period) is not armed again; re-arm at turn.complete if wakes go missing.
@@ -592,7 +638,7 @@ export const register: Register = on => {
     on('prompt.submit', async ($, e, next) => {
         await follow($);
         // The prompt of /review-local carries no thread: those of the worktree it opens wait for the next prompt.
-        if (!main.worktree || e.text === opening) return next(e);
+        if (root === undefined || !main.worktree || e.text === opening) return next(e);
         // The guide prompt carries no thread: as a typed prompt, the first prompt it may be still adds those waiting.
         const ours = e.origin.kind === 'plugin' && e.origin.name === $.plugin.name && e.text !== guiding;
         if (ours) greeted = true;
@@ -637,7 +683,7 @@ export const register: Register = on => {
         }
         watch = idle(watch, e.reason === 'answer');
         if (guided?.entered) await storm($);
-        if (!main.worktree) return next(e);
+        if (root === undefined || !main.worktree) return next(e);
         // A turn interrupted (Esc) or ended on an error is not relaunched.
         if (e.reason === 'answer') {
             const found = await find($, main.worktree);
@@ -718,6 +764,7 @@ export const register: Register = on => {
     });
 
     on('command.run', { command: 'guided-review' }, async $ => {
+        if (root === undefined) return pick($);
         const review = await reviewed($);
         if ('text' in review) return review;
         const launcher = await phpstorm($);
@@ -728,7 +775,7 @@ export const register: Register = on => {
         guided = { session: review.session, worktree: review.at.worktree!, launcher, entered: false };
         // Never awaited: the prompt opens its turn once Claude is idle; dropped by an Esc, /guided-review is typed again.
         // The consent of the typed command: without it, the host refuses a submit from a command.run hook, which holds the turn.
-        void $.prompt.submit({ text: guiding = guidePrompt(review.at.worktree!, tree.body.base), consent: 'Typed /guided-review' })
+        void typed($, guiding = guidePrompt(review.at.worktree!, tree.body.base), 'Typed /guided-review')
             .catch(async error => { $.ui.log(`claude-reviews: the guide prompt was not submitted: ${error.message}`); await storm($); });
         return { text: 'claude-reviews: Claude writes the guide; PhpStorm opens once it is written' };
     });
@@ -739,6 +786,7 @@ export const register: Register = on => {
         await follow($);
         const found = await top($, e.worktree);
         if (!found) return { deny: `${e.worktree} is not in a git worktree` };
+        if (picking) return guide($, found);
         const where = await place($, e.where ?? '');
         if (!where) return { deny: 'The user dismissed the question: nothing opened' };
         // The poll, the tools and the wake follow the worktree opened, or its review would say no Claude session runs there.
@@ -756,7 +804,7 @@ export const register: Register = on => {
         await follow($);
         const where = await place($, e.args.trim().toLowerCase());
         const all = await worktrees($);
-        if (all.length < 2) {
+        if (root !== undefined && all.length < 2) {
             const { error, text } = await open($, main, where);
             return { text: text ?? `claude-reviews: ${error}` };
         }
@@ -764,7 +812,7 @@ export const register: Register = on => {
         // Never awaited: the prompt opens its turn once Claude is idle. The consent of the typed command: without it, the host refuses a submit from a command.run hook.
         // ponytail: no review opens while Claude cannot answer (offline, usage limit); take a path as an argument if it shows.
         const failed = (why: string) => $.ui.log(`claude-reviews: the review was not opened: ${why}`);
-        $.prompt.submit({ text: opening = openPrompt(where, all), consent: 'Typed /review-local' }).then(result => { if (result.drop !== undefined) failed(result.drop); }, error => failed(error.message));
+        typed($, opening = openPrompt(where, all), 'Typed /review-local').then(result => { if (result.drop !== undefined) failed(result.drop); }, error => failed(error.message));
         return { text: 'claude-reviews: Claude opens the review of the worktree this conversation is about' };
     });
 };
