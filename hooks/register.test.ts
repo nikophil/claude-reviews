@@ -1956,3 +1956,26 @@ test('in a host that gives a typed command no consent, as the chat of Orca, /rev
     assert.deepEqual(inside.seen.submitted, [guidePrompt(dir, (await api('GET', `/api/sessions/${id}/tree`)).base)]);
     assert.equal(storms(inside, dir), 0, 'PhpStorm waits for the guide');
 });
+
+test('/guided-review out of any worktree asks for a guide only in the turn of its prompt: a later open_review, once that turn ended without one, opens the review where Claude says', async () => {
+    const { dir, id } = await session([]);
+    const claude = await mod(away(), { launcher: '/opt/bin/phpstorm' });
+
+    await claude.fire('command.run', { command: 'guided-review', args: '' });
+    // The end of a turn before the prompt entered, as the command's own in a chat of Orca, keeps the guide asked.
+    await claude.fire('turn.complete', { reason: 'answer', answer: '', turnId: 't0' });
+    await claude.fire('prompt.submit', { text: pickPrompt(), wait: false, origin: { kind: 'plugin', name: 'local-reviews' } });
+    await claude.fire('turn.complete', { reason: 'interrupted', answer: '', turnId: 't1' });
+    const opened = await claude.tool('open_review', { worktree: dir, where: 'browser' });
+    await claude.fire('turn.complete', { reason: 'answer', answer: '', turnId: 't2' });
+
+    assert.equal(opened.result, `Opened the review of ${dir}`);
+    assert.equal(storms(claude, dir), 0);
+    assert.equal((await api('GET', `/api/sessions/${id}`)).showRequestedAt, null);
+
+    const asked = await mod(away(), { launcher: '/opt/bin/phpstorm' });
+    await asked.fire('command.run', { command: 'guided-review', args: '' });
+    await asked.fire('turn.complete', { reason: 'answer', answer: '', turnId: 't0' });
+
+    assert.equal((await asked.tool('open_review', { worktree: dir, where: 'phpstorm' })).result, guidePrompt(dir, (await api('GET', `/api/sessions/${id}/tree`)).base));
+});

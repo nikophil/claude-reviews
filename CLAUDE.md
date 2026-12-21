@@ -205,7 +205,7 @@ The server serves the UI and a JSON API, for the UI and the mod.
   and neither polls, wakes, relaunches, forks, nor reads with `&claude`: the Claude session of the worktree, a worker of the bot, answers its threads; a `/cd` into a worktree leaves it so.
   There `/review-local` submits the prompt that asks Claude to call `open_review` on the worktree of the conversation, by its absolute path, without a list of worktrees,
   and `/guided-review`, with a PhpStorm launcher, one that asks for `open_review` where `phpstorm`: `open_review` then opens the session without PhpStorm and answers the guide prompt,
-  and PhpStorm opens at the first `write_guide` accepted, otherwise at the end of that turn.
+  and PhpStorm opens at the first `write_guide` accepted, otherwise at the end of that turn; a turn of that prompt that ends without `open_review` asks for no guide any longer.
 - It then follows `$.session.root()`, which `/cd` and EnterWorktree move: another worktree starts again from a fresh state, like a Claude session that starts there.
   A fork still answering keeps the worktree and the session it was spawned for, by its `agentId`, and its tools write there.
 - It follows the same way the last worktree of the repository (same `--git-common-dir`) that the main loop touched:

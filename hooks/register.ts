@@ -131,8 +131,8 @@ let guiding = '';
 let guided: { session: string; worktree: string; launcher: string; entered: boolean } | undefined;
 /** Whether /guided-review asked which worktree to open since the mod last moved: the answer holds until Claude moves it again. */
 let picked = false;
-/** The PhpStorm launcher of a /guided-review typed out of any worktree, until open_review names the worktree. */
-let picking: string | undefined;
+/** The PhpStorm launcher of a /guided-review typed out of any worktree, until open_review names the worktree or the turn of its prompt ends; `entered` once that prompt opened its turn. */
+let picking: { launcher: string; entered: boolean } | undefined;
 /** The status line on screen, undefined for none. */
 let shown: string | undefined;
 /** This account's uid, from `id -u`; '' when unknown, undefined before the first look. */
@@ -550,7 +550,7 @@ function typed($: EngineInterface, text: string, consent: string): ReturnType<En
 async function pick($: EngineInterface): Promise<{ text: string }> {
     const launcher = await phpstorm($);
     if (!launcher) return { text: 'claude-reviews: PhpStorm not found: only PhpStorm shows the guide' };
-    picking = launcher;
+    picking = { launcher, entered: false };
     const failed = (why: string) => {
         picking = undefined;
         $.ui.log(`claude-reviews: no guide asked: ${why}`);
@@ -562,7 +562,7 @@ async function pick($: EngineInterface): Promise<{ text: string }> {
 
 /** open_review after pick(): the session of the worktree, where write_guide then writes, PhpStorm to open once the guide is written, and the guide prompt as the answer. */
 async function guide($: EngineInterface, found: { top: string; common: string }): Promise<{ result: string } | { deny: string }> {
-    const launcher = picking!;
+    const { launcher } = picking!;
     picking = undefined;
     enter(found);
     const opened = await api($, 'POST', '/api/sessions', { worktree: found.top });
@@ -637,6 +637,12 @@ export const register: Register = on => {
     // and cc-plugin-sec-default passes it by on Team and Enterprise accounts.
     on('prompt.submit', async ($, e, next) => {
         await follow($);
+        const asked = picking;
+        if (asked && e.text === pickPrompt()) {
+            const result = await next(e);
+            if (result.drop === undefined) asked.entered = true;
+            return result;
+        }
         // The prompt of /review-local carries no thread: those of the worktree it opens wait for the next prompt.
         if (root === undefined || !main.worktree || e.text === opening) return next(e);
         // The guide prompt carries no thread: as a typed prompt, the first prompt it may be still adds those waiting.
@@ -683,6 +689,8 @@ export const register: Register = on => {
         }
         watch = idle(watch, e.reason === 'answer');
         if (guided?.entered) await storm($);
+        // A turn of the pick prompt that ended without open_review, Esc or a question asked in plain text, asks for no guide any longer.
+        if (picking?.entered) picking = undefined;
         if (root === undefined || !main.worktree) return next(e);
         // A turn interrupted (Esc) or ended on an error is not relaunched.
         if (e.reason === 'answer') {
