@@ -147,8 +147,11 @@ let starting: Promise<boolean> | undefined;
 let failedAt = -Infinity;
 /** The last failure logged, which a start failing the same way does not log again. */
 let reported: string | undefined;
-/** Out of any worktree, the worktrees this Claude session opened, each with the last Send it woke Claude for, and its session: another session counts its Sends afresh. */
-let relieving = new Map<string, { session?: string; sends: number }>();
+/**
+ * Out of any worktree, the worktrees this Claude session opened, each with the last Send it woke Claude for, and its session: another session counts its Sends afresh;
+ * `starting`, until when the worker it asked for may still be starting, before its first poll.
+ */
+let relieving = new Map<string, { session?: string; sends: number; starting?: number }>();
 
 const silent = () => `claude-reviews does not answer${base ? ` on ${base}` : ''}`;
 
@@ -576,8 +579,13 @@ async function relieve($: EngineInterface): Promise<void> {
         const waiting = open.threads.filter(thread => thread.status === 'waiting-for-claude').length;
         // Read after the call: a poll that overlaps this one may have handled the Send, or dropped the worktree, meanwhile.
         const handled = relieving.get(worktree);
-        if (!handled || !waiting || open.claudeSession || (handled.session === open.id && open.sends <= handled.sends)) continue;
-        relieving.set(worktree, { session: open.id, sends: open.sends });
+        if (!handled) continue;
+        // The worker polled: a Send after its end wakes Claude at once.
+        if (open.claudeSession) delete handled.starting;
+        // The worker asked for reads every thread waiting at its first prompt, a Send made meanwhile included.
+        // ponytail: 2 min for the bot's turn, Orca and the worker's start; a worker slower than that gets a second one beside it.
+        if (!waiting || open.claudeSession || Date.now() < (handled.starting ?? 0) || (handled.session === open.id && open.sends <= handled.sends)) continue;
+        relieving.set(worktree, { session: open.id, sends: open.sends, starting: Date.now() + 120_000 });
         // ponytail: a prompt dropped or refused is not submitted again; the next Send wakes Claude again.
         void $.prompt.submit({ text: reliefPrompt(worktree, waiting) }).catch(() => {});
     }

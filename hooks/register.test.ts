@@ -1906,16 +1906,64 @@ test('/review-local out of any worktree asks where, then has Claude open the rev
     assert.match(nothing.text, /nothing opened/);
 });
 
+test('out of any worktree, a Send made before the worker a relief asked for first polls wakes the bot no more, unless no Claude session polled within 2 minutes', async () => {
+    const { dir, id } = await session(['Why?']);
+    const claude = await mod(away());
+    await claude.tool('open_review', { worktree: dir, where: 'browser' });
+    await claude.poll();
+
+    await send(id, 'And this?');
+    await claude.poll();
+
+    assert.deepEqual(claude.seen.submitted, [reliefPrompt(dir, 1)]);
+
+    mock.timers.enable({ apis: ['Date'], now: Date.now() });
+    try {
+        mock.timers.tick(120_001);
+        await claude.poll();
+    } finally {
+        mock.timers.reset();
+    }
+
+    assert.deepEqual(claude.seen.submitted, [reliefPrompt(dir, 1), reliefPrompt(dir, 2)]);
+});
+
+test('out of any worktree, once the worker a relief asked for polled, then ended, the next Send wakes the bot at once', async () => {
+    const { dir, id } = await session(['Why?']);
+    const claude = await mod(away());
+    await claude.tool('open_review', { worktree: dir, where: 'browser' });
+    await claude.poll();
+
+    mock.timers.enable({ apis: ['Date'], now: Date.now() });
+    try {
+        await api('GET', `/api/sessions?worktree=${encodeURIComponent(dir)}&claude`);
+        await claude.poll();
+        mock.timers.tick(10_001);
+        await send(id, 'And this?');
+        await claude.poll();
+    } finally {
+        mock.timers.reset();
+    }
+
+    assert.deepEqual(claude.seen.submitted, [reliefPrompt(dir, 1), reliefPrompt(dir, 2)]);
+});
+
 test('out of any worktree, a new review of the worktree after an Approve counts its Sends afresh: its first Send wakes the bot', async () => {
     const { dir, id } = await session(['Why?']);
     const claude = await mod(away());
     await claude.tool('open_review', { worktree: dir, where: 'browser' });
     await claude.poll();
 
-    await api('POST', `/api/sessions/${id}/approve`, {});
-    const { id: next } = await api('POST', '/api/sessions', { worktree: dir });
-    await send(next, 'Again?');
-    await claude.poll();
+    // Later than the worker the first relief asked for may take to start.
+    mock.timers.enable({ apis: ['Date'], now: Date.now() + 120_001 });
+    try {
+        await api('POST', `/api/sessions/${id}/approve`, {});
+        const { id: next } = await api('POST', '/api/sessions', { worktree: dir });
+        await send(next, 'Again?');
+        await claude.poll();
+    } finally {
+        mock.timers.reset();
+    }
 
     assert.deepEqual(claude.seen.submitted, [reliefPrompt(dir, 1), reliefPrompt(dir, 1)]);
 });
