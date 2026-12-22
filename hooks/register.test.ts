@@ -64,6 +64,7 @@ async function mod(cwd: string, { serverPort = port as number | string, launcher
     let root = cwd;
     let shell = cwd;
     let commanding = false;
+    let stalled: { match: string; reached: () => void; until: Promise<void> } | undefined;
     const $ = {
         plugin: { name: 'local-reviews', root: ROOT },
         // A run of the tests over SSH must not change what the mod does.
@@ -74,7 +75,15 @@ async function mod(cwd: string, { serverPort = port as number | string, launcher
                 seen.fetched.push(`${init?.method ?? 'GET'} ${new URL(url).pathname}`);
                 if (down) return { status: 500, ok: false, headers: {}, text: '{"error":"down"}' };
                 const res = await fetch(url, init);
-                return { status: res.status, ok: res.ok, headers: {}, text: await res.text() };
+                const text = await res.text();
+                const { pathname, search } = new URL(url);
+                const held = stalled && `${init?.method ?? 'GET'} ${pathname}${search}`.startsWith(stalled.match) ? stalled : undefined;
+                if (held) {
+                    stalled = undefined;
+                    held.reached();
+                    await held.until;
+                }
+                return { status: res.status, ok: res.ok, headers: {}, text };
             },
         },
         process: {
@@ -161,6 +170,15 @@ async function mod(cwd: string, { serverPort = port as number | string, launcher
         /** What `cat /proc/net/tcp…` prints from now on: another account may take a port. */
         hold: (text: string) => { proc = text; },
         poll: async () => { for (const poll of seen.polls) await poll(); await settle(); },
+        /** Holds the answer of the next request whose `METHOD path?query` starts with `match`: `answered` once the server answered it, which reaches the mod at `release()`. */
+        stall: (match: string) => {
+            let release!: () => void;
+            let reached!: () => void;
+            const until = new Promise<void>(resolve => { release = resolve; });
+            const answered = new Promise<void>(resolve => { reached = resolve; });
+            stalled = { match, reached, until };
+            return { answered, release };
+        },
         tool: (name: string, input: object = {}) => fire('tool.call', { tool: `mcp__local-reviews__${name}`, ...input }),
     };
 }
@@ -1946,6 +1964,25 @@ test('out of any worktree, once the worker a relief asked for polled, then ended
     }
 
     assert.deepEqual(claude.seen.submitted, [reliefPrompt(dir, 1), reliefPrompt(dir, 2)]);
+});
+
+test('out of any worktree, an open_review while a poll reads its worktree keeps it watched, even when that read answers that it has no open review', async () => {
+    const { dir, id } = await session([]);
+    const claude = await mod(away());
+    await claude.tool('open_review', { worktree: dir, where: 'browser' });
+    await api('POST', `/api/sessions/${id}/approve`, {});
+
+    const read = claude.stall('GET /api/sessions?worktree=');
+    const polled = claude.poll();
+    await read.answered;
+    await claude.tool('open_review', { worktree: dir, where: 'browser' });
+    read.release();
+    await polled;
+    const { id: next } = await api('GET', `/api/sessions?worktree=${encodeURIComponent(dir)}`);
+    await send(next, 'Why?');
+    await claude.poll();
+
+    assert.deepEqual(claude.seen.submitted, [reliefPrompt(dir, 1)]);
 });
 
 test('out of any worktree, a new review of the worktree after an Approve counts its Sends afresh: its first Send wakes the bot', async () => {

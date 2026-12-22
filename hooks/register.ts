@@ -571,9 +571,10 @@ async function pick($: EngineInterface): Promise<{ text: string }> {
  */
 async function relieve($: EngineInterface): Promise<void> {
     for (const worktree of relieving.keys()) {
+        const before = relieving.get(worktree);
         const res = await api($, 'GET', `/api/sessions?worktree=${encodeURIComponent(worktree)}`);
-        // No open review any longer, approved or its worktree gone: a later open_review watches it again.
-        if (res.status === 404) relieving.delete(worktree);
+        // No open review any longer, approved or its worktree gone: a later open_review watches it again; one during this read replaced the entry, and keeps it.
+        if (res.status === 404 && relieving.get(worktree) === before) relieving.delete(worktree);
         if (res.status !== 200 || !Array.isArray(res.body?.threads)) continue;
         const open: Session & { claudeSession: boolean } = res.body;
         const waiting = open.threads.filter(thread => thread.status === 'waiting-for-claude').length;
@@ -591,9 +592,12 @@ async function relieve($: EngineInterface): Promise<void> {
     }
 }
 
-/** Out of any worktree, watches the worktree opened, from no Send handled: threads already waiting there wake Claude at the next poll. */
+/**
+ * Out of any worktree, watches the worktree opened, from no Send handled: threads already waiting there wake Claude at the next poll.
+ * A copy replaces an entry already there, so that a poll that read it before this open_review and got a 404 leaves it.
+ */
 function relief(worktree: string): void {
-    if (root === undefined && !relieving.has(worktree)) relieving.set(worktree, { sends: 0 });
+    if (root === undefined) relieving.set(worktree, { ...relieving.get(worktree) ?? { sends: 0 } });
 }
 
 /** open_review after pick(): the session of the worktree, where write_guide then writes, PhpStorm to open once the guide is written, and the guide prompt as the answer. */
